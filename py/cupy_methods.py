@@ -122,7 +122,7 @@ def cupy_monte_carlo(args, kernel_start_event):
         return I_estimate
 
     # Kernel
-    with nvtx.annotate("MC: Warm-Up Kernel"):
+    with nvtx.annotate("CuPy-MC: Warm-Up Kernel"):
         _ = kernel()
         cp.cuda.Stream.null.synchronize()
 
@@ -161,7 +161,7 @@ def cupy_conjugate_gradient(args, kernel_start_event):
 
     # check_memory_usage_(args.N*6)
 
-    with nvtx.annotate("CG: Value Init"):
+    with nvtx.annotate("CuPy-CG: Value Init"):
         # Laplacian representation with spacing h
         # -d^2u/dx^2 = -u[i-1] + 2u[i] - u[i+1], thus off-diagonals are -1 and diagonals are 2
         h = 1.0 / (args.N + 1)
@@ -178,7 +178,7 @@ def cupy_conjugate_gradient(args, kernel_start_event):
         b = cp.sin(cp.pi * grid)
 
     # Kernel
-    with nvtx.annotate("CG: Warm-Up Kernel"):
+    with nvtx.annotate("CuPy-CG: Warm-Up Kernel"):
         cp.cuda.Stream.null.synchronize()
         _ = cg(A, b, rtol=1e-10, maxiter=1)
         cp.cuda.Stream.null.synchronize()
@@ -189,7 +189,7 @@ def cupy_conjugate_gradient(args, kernel_start_event):
     kernel_start_event.set()
     start.record()
 
-    with nvtx.annotate("CG: Main Kernel"):
+    with nvtx.annotate("CuPy-CG: Main Kernel"):
         u, info = cg(A, b, rtol=1e-10, maxiter=args.maxiter)
     
     end.record()
@@ -259,7 +259,7 @@ def cupy_dcs(args, kernel_start_event):
     #* Since this is host, it uses numpy float32 instead of cupy float32
     #TODO This annotation needs fixing:
     #! change RNG to Philox, use device RNG
-    with nvtx.annotate("DCS: Value Init"):
+    with nvtx.annotate("CuPy-DCS: Value Init"):
         atoms = np.empty((args.particle_count, 4), dtype=np.float32)
         atoms[:, :3] = rng.integers(0, args.grid_size, size=(args.particle_count, 3), endpoint=True, dtype=INTEGER_TYPE)
         atoms[:, 3] = rng.uniform(np.float32(-5e-6), np.float32(5e-6), size=args.particle_count)
@@ -267,7 +267,7 @@ def cupy_dcs(args, kernel_start_event):
         d_atoms = cp.asarray(atoms)
 
     # Kernel
-    with nvtx.annotate("DCS: Warm-Up Kernel"):
+    with nvtx.annotate("CuPy-DCS: Warm-Up Kernel"):
         cp.cuda.Stream.null.synchronize()
         _ = kernel(d_atoms)
         cp.cuda.Stream.null.synchronize()
@@ -278,7 +278,7 @@ def cupy_dcs(args, kernel_start_event):
     kernel_start_event.set()
     start.record()
 
-    with nvtx.annotate("DCS: Main Kernel"):
+    with nvtx.annotate("CuPy-DCS: Main Kernel"):
         q = kernel(d_atoms)
 
     end.record()
@@ -318,7 +318,7 @@ def cupy_spectral(args, kernel_start_event):
         u_final = idctn(u_hat).real
         return u_final
 
-    with nvtx.annotate("Spectral: Value Init"):
+    with nvtx.annotate("CuPy-Spectral: Value Init"):
         u0, dx, num_steps = init_heat_equation_(args, stability=False)
         dz = dy = dx
         N = u0.shape[0]
@@ -337,7 +337,7 @@ def cupy_spectral(args, kernel_start_event):
         )
 
     # Kernel
-    with nvtx.annotate("Spectral: Warm-Up Kernel"):
+    with nvtx.annotate("CuPy-Spectral: Warm-Up Kernel"):
         cp.cuda.Stream.null.synchronize()
         _ = kernel(u0, k_squared, 1, ALPHA, DT)
         cp.cuda.Stream.null.synchronize()
@@ -348,7 +348,7 @@ def cupy_spectral(args, kernel_start_event):
     kernel_start_event.set()
     start.record()
 
-    with nvtx.annotate("Spectral: Main Kernel"):
+    with nvtx.annotate("CuPy-Spectral: Main Kernel"):
         u_final = kernel(u0, k_squared, num_steps, ALPHA, DT)
 
     end.record()
@@ -404,18 +404,18 @@ def cupy_spmv(args, kernel_start_event):
 
         return u
 
-    with nvtx.annotate("SpMV: Value Init"):
+    with nvtx.annotate("CuPy-SpMV: Value Init"):
         u0, dx, num_steps = init_heat_equation_(args)
         L = init_sparse_laplacian_array_(args.grid_size, dx)
         N = u0.size
 
-    with nvtx.annotate("SpMV: Matrix-Vector Calculations"):
+    with nvtx.annotate("CuPy-SpMV: Matrix-Vector Calculations"):
         u0 = cp.ravel(u0)
         I = identity(N, format="csr", dtype=TYPE_ALIAS)
         M = I + (ALPHA * DT * L)
     
     # Kernel
-    with nvtx.annotate("SpMV: Warm-Up Kernel"):
+    with nvtx.annotate("CuPy-SpMV: Warm-Up Kernel"):
         cp.cuda.Stream.null.synchronize()
         _ = kernel(u0, M, 1)
         cp.cuda.Stream.null.synchronize()
@@ -426,7 +426,7 @@ def cupy_spmv(args, kernel_start_event):
     kernel_start_event.set()
     start.record()
 
-    with nvtx.annotate("SpMV: Main Kernel"):
+    with nvtx.annotate("CuPy-SpMV: Main Kernel"):
         y = kernel(u0, M, num_steps)
 
     end.record()
@@ -459,12 +459,12 @@ def cupy_stencil(args, kernel_start_event):
 
         return u
 
-    with nvtx.annotate("Stencil: Value Init"):
+    with nvtx.annotate("CuPy-Stencil: Value Init"):
         u0, dx, num_steps = init_heat_equation_(args)
         kernel_array = init_laplacian_array_(dx)
 
     # Kernel
-    with nvtx.annotate("Stencil: Warm-Up Kernel"):
+    with nvtx.annotate("CuPy-Stencil: Warm-Up Kernel"):
         cp.cuda.Stream.null.synchronize()
         _ = kernel(u0, kernel_array, 1, ALPHA, DT)
         cp.cuda.Stream.null.synchronize()
@@ -475,7 +475,7 @@ def cupy_stencil(args, kernel_start_event):
     kernel_start_event.set()
     start.record()
 
-    with nvtx.annotate("Stencil: Main Kernel"):
+    with nvtx.annotate("CuPy-Stencil: Main Kernel"):
         u = kernel(u0, kernel_array, num_steps, ALPHA, DT)
 
     end.record()
