@@ -22,7 +22,7 @@ ALPHA = 1.6563e-4           # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 DT = 0.0003                 # Time step (s)
 
 #* This might not be needed since solver.py queries this
-def check_memory_usage_(array_size):
+def _check_memory_usage(array_size):
     free, total = cp.cuda.Device().mem_info
     print(f"Free VRAM: {free/1024**2:,} ({100 * free/total:.2f}%) MB")
     
@@ -36,7 +36,7 @@ def check_memory_usage_(array_size):
             f"AVAILABLE: {free/1024**2:,} MB."
         )
 
-def init_heat_equation_(args, stability=True):
+def _init_heat_equation(args, stability=True):
     """Defines inital values for numerical methods which solve the heat equation."""
     A = 100.0                       # Peak temperature (°C)
     sigma_initial = 0.2             # Initial width (m)
@@ -64,7 +64,7 @@ def init_heat_equation_(args, stability=True):
 
     return u0, dx, num_steps
 
-def init_laplacian_array_(dx):
+def _init_laplacian_array(dx):
     kernel_array = cp.zeros((3, 3, 3), dtype=TYPE_ALIAS)
 
     # Above, below (z-axis)
@@ -101,7 +101,7 @@ def cupy_monte_carlo(args, kernel_start_event):
     print(f"Problem size N  :    {args.N:>10,}")
     print(f"Dimension d     :    {args.d:>10,}")
 
-    # check_memory_usage_(args.N*args.d)
+    # _check_memory_usage(args.N*args.d)
 
     #! This uses device RNG
     def kernel(seed=None):
@@ -159,7 +159,7 @@ def cupy_conjugate_gradient(args, kernel_start_event):
     print(f"Problem size N           :    {args.N:>10,}")
     print(f"Maximum iteration count  :    {args.maxiter:>10,}")
 
-    # check_memory_usage_(args.N*6)
+    # _check_memory_usage(args.N*6)
 
     with nvtx.annotate("CuPy-CG: Value Init"):
         # Laplacian representation with spacing h
@@ -221,7 +221,7 @@ def cupy_dcs(args, kernel_start_event):
     print(f"Grid size            :    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
     print(f"Number of particles  :    {args.particle_count:,}")
 
-    # check_memory_usage_(args.particle_count*4)
+    # _check_memory_usage(args.particle_count*4)
 
     def kernel(atoms, chunk=1 << 16, k_e=K_E):
         nx = ny = nz = args.grid_size
@@ -306,7 +306,7 @@ def cupy_spectral(args, kernel_start_event):
     print(f"\nGrid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
 
     # array_size = (args.N*3) + (args.N**2 * 4)
-    # check_memory_usage_(array_size)
+    # _check_memory_usage(array_size)
 
     def kernel(u0, k_squared, num_steps, alpha, dt):
         u_hat = dctn(u0)
@@ -319,7 +319,7 @@ def cupy_spectral(args, kernel_start_event):
         return u_final
 
     with nvtx.annotate("CuPy-Spectral: Value Init"):
-        u0, dx, num_steps = init_heat_equation_(args, stability=False)
+        u0, dx, num_steps = _init_heat_equation(args, stability=False)
         dz = dy = dx
         N = u0.shape[0]
 
@@ -376,7 +376,7 @@ def cupy_spmv(args, kernel_start_event):
     print(f"Grid size             :    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
     print(f"Number of iterations  :    {args.iterations:,}")
 
-    # check_memory_usage_(args.grid_size**6 + args.grid_size**3)
+    # _check_memory_usage(args.grid_size**6 + args.grid_size**3)
 
     def init_sparse_laplacian_array_(n, dx):
         lower  = cp.ones(n-1, dtype=TYPE_ALIAS)
@@ -405,7 +405,7 @@ def cupy_spmv(args, kernel_start_event):
         return u
 
     with nvtx.annotate("CuPy-SpMV: Value Init"):
-        u0, dx, num_steps = init_heat_equation_(args)
+        u0, dx, num_steps = _init_heat_equation(args)
         L = init_sparse_laplacian_array_(args.grid_size, dx)
         N = u0.size
 
@@ -460,8 +460,8 @@ def cupy_stencil(args, kernel_start_event):
         return u
 
     with nvtx.annotate("CuPy-Stencil: Value Init"):
-        u0, dx, num_steps = init_heat_equation_(args)
-        kernel_array = init_laplacian_array_(dx)
+        u0, dx, num_steps = _init_heat_equation(args)
+        kernel_array = _init_laplacian_array(dx)
 
     # Kernel
     with nvtx.annotate("CuPy-Stencil: Warm-Up Kernel"):
