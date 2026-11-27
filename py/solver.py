@@ -254,7 +254,8 @@ def workload(queue, args, kernel_start_event):
 
         queue.put({
             "type": "workload",
-            "runtime_ms": runtime
+            "runtime_ms": runtime,
+            "result": result
         })
     except Exception as e: #! Treba dodati u __main__ zaseban check ako se desi neki error
         print(f"An unknown error occured: {e}")
@@ -267,8 +268,11 @@ def workload(queue, args, kernel_start_event):
 
 def print_workload_(message):
     print("\r" + " " * 100 + "\r", end="")
-    print("\nGPU Summary:")
-    print(f"  - Runtime:    {message['runtime_ms']:,.3f} ms\n")
+    logging.info("")
+    logging.info("GPU Summary:")
+    logging.info(f"  * Runtime  :    {message['runtime_ms']:,.3f} ms")
+    logging.info(f"  * Result   :    {message['result']}")
+    logging.info("")
 
 def print_gpu_(message):
     gpu = message["gpu"]
@@ -302,9 +306,10 @@ if __name__ == "__main__":
     args = parse_args()
     mp.set_start_method("spawn")
 
-    logging.info("\n" + "#"*40 + "\n")
-    logging.info(f"Framework  :    {FRAMEWORKS[args.framework]}")
-    logging.info(f"Workload   :    {NUM_METHOD[args.workload]}\n")
+    logging.info("")
+    logging.info("#"*40)
+    logging.info(f"Framework       : {FRAMEWORKS[args.framework]}")
+    logging.info(f"Workload        : {NUM_METHOD[args.workload]}\n")
 
     queue = mp.Queue()
     stop_event = mp.Event()
@@ -336,8 +341,8 @@ if __name__ == "__main__":
 
         while message is not None:
             if message["type"] == "gpu_stats":
-                logging.info(f"GPU name        :    {message['name']}")
-                logging.info(f"Driver version  :    {message['driver']}")
+                logging.info(f"GPU name        : {message['name']}")
+                logging.info(f"Driver version  : {message['driver']}")
             
             elif message["type"] == "validate":
                 print_validate_(message)
@@ -376,12 +381,12 @@ if __name__ == "__main__":
             break
 
         if message["type"] == "gpu_summary":
-            logging.info()
-            logging.info(f"Max GPU Utilization     :    {message['gpu_max']:.2f}%")
-            logging.info(f"Avg GPU Utilization     :    {message['gpu_avg']:.2f}%")
-            logging.info(f"Max Memory Utilization  :    {message['mem_util_max']:.2f}%")
-            logging.info(f"Avg Memory Utilization  :    {message['mem_util_avg']:.2f}%")
-            logging.info(f"Max Power               :    {message['power_max']:.2f} W")
-            logging.info(f"Avg Power               :    {message['power_avg']:.2f} W")
+            logging.info("")
+            logging.info(f"Max GPU Utilization     :    {message['gpu_max']:>3.2f}%")
+            logging.info(f"Avg GPU Utilization     :    {message['gpu_avg']:>3.2f}%")
+            logging.info(f"Max Memory Utilization  :    {message['mem_util_max']:>3.2f}%")
+            logging.info(f"Avg Memory Utilization  :    {message['mem_util_avg']:>3.2f}%")
+            logging.info(f"Max Power               :    {message['power_max']:>3.2f} W")
+            logging.info(f"Avg Power               :    {message['power_avg']:>3.2f} W")
             logging.info(f"Number of Samples       :    {message['num_samples']}")
 

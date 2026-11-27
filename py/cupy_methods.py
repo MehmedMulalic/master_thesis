@@ -57,7 +57,7 @@ def _init_heat_equation(args, stability=True):
     x = cp.linspace(0.0, Lx, nx, dtype=TYPE_ALIAS)
     y = cp.linspace(0.0, Ly, ny, dtype=TYPE_ALIAS)
     z = cp.linspace(0.0, Lz, nz, dtype=TYPE_ALIAS)
-    X, Y, Z = cp.meshgrid(x, y, z, dtype=TYPE_ALIAS)
+    X, Y, Z = cp.meshgrid(x, y, z)
 
     # Initial condition (Gaussian bump)
     u0 = A * cp.exp( -((X - x0)**2 + (Y - y0)**2 + (Z - z0)**2) / (2 * sigma_initial**2) )
@@ -325,13 +325,13 @@ def cupy_spectral(args, kernel_start_event):
     with nvtx.annotate("CuPy-Spectral: Value Init"):
         u0, dx, num_steps = _init_heat_equation(args, stability=False)
         dz = dy = dx
-        N = u0.shape[0]
+        N = args.grid_size
 
         # Frequency grid
         kx = cp.pi * cp.arange(N, dtype=TYPE_ALIAS) / N
         ky = cp.pi * cp.arange(N, dtype=TYPE_ALIAS) / N
         kz = cp.pi * cp.arange(N, dtype=TYPE_ALIAS) / N
-        KX, KY, KZ = cp.meshgrid(kx, ky, kz, dtype=TYPE_ALIAS)
+        KX, KY, KZ = cp.meshgrid(kx, ky, kz)
         
         # Eigenvalues for Neumann BC
         k_squared = (
@@ -385,12 +385,12 @@ def cupy_spmv(args, kernel_start_event):
 
     def init_sparse_laplacian_array(n, dx):
         lower  = cp.ones(n-1, dtype=TYPE_ALIAS)
-        middle = cp.full(n, -2, dtype=TYPE_ALIAS)
+        middle = cp.full(n, -2.0, dtype=TYPE_ALIAS)
         upper  = cp.ones(n-1, dtype=TYPE_ALIAS)
 
         # Neumann BC
-        lower[-1] = 2
-        upper[0] = 2
+        lower[-1] = cp.float32(2.0)
+        upper[0]  = cp.float32(2.0)
         
         D = diags([lower, middle, upper], [-1, 0, 1], shape=(n, n), format="csr", dtype=TYPE_ALIAS)
         I = identity(n, format="csr", dtype=TYPE_ALIAS)
