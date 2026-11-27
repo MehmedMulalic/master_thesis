@@ -132,7 +132,9 @@ def cupy_monte_carlo(args, kernel_start_event):
     kernel_start_event.set()
     start.record()
 
-    I_estimate = kernel(42)
+    with nvtx.annotate("CuPy-MC: Main Kernel"):
+        I_estimate = kernel(42)
+        cp.cuda.Stream.null.synchronize()
 
     end.record()
     end.synchronize()
@@ -191,6 +193,7 @@ def cupy_conjugate_gradient(args, kernel_start_event):
 
     with nvtx.annotate("CuPy-CG: Main Kernel"):
         u, info = cg(A, b, rtol=1e-10, maxiter=args.maxiter)
+        cp.cuda.Stream.null.synchronize()
     
     end.record()
     end.synchronize()
@@ -280,6 +283,7 @@ def cupy_dcs(args, kernel_start_event):
 
     with nvtx.annotate("CuPy-DCS: Main Kernel"):
         q = kernel(d_atoms)
+        cp.cuda.Stream.null.synchronize()
 
     end.record()
     end.synchronize()
@@ -350,6 +354,7 @@ def cupy_spectral(args, kernel_start_event):
 
     with nvtx.annotate("CuPy-Spectral: Main Kernel"):
         u_final = kernel(u0, k_squared, num_steps, ALPHA, DT)
+        cp.cuda.Stream.null.synchronize()
 
     end.record()
     end.synchronize()
@@ -378,7 +383,7 @@ def cupy_spmv(args, kernel_start_event):
 
     # _check_memory_usage(args.grid_size**6 + args.grid_size**3)
 
-    def init_sparse_laplacian_array_(n, dx):
+    def init_sparse_laplacian_array(n, dx):
         lower  = cp.ones(n-1, dtype=TYPE_ALIAS)
         middle = cp.full(n, -2, dtype=TYPE_ALIAS)
         upper  = cp.ones(n-1, dtype=TYPE_ALIAS)
@@ -406,7 +411,7 @@ def cupy_spmv(args, kernel_start_event):
 
     with nvtx.annotate("CuPy-SpMV: Value Init"):
         u0, dx, num_steps = _init_heat_equation(args)
-        L = init_sparse_laplacian_array_(args.grid_size, dx)
+        L = init_sparse_laplacian_array(args.grid_size, dx)
         N = u0.size
 
     with nvtx.annotate("CuPy-SpMV: Matrix-Vector Calculations"):
@@ -428,6 +433,7 @@ def cupy_spmv(args, kernel_start_event):
 
     with nvtx.annotate("CuPy-SpMV: Main Kernel"):
         y = kernel(u0, M, num_steps)
+        cp.cuda.Stream.null.synchronize()
 
     end.record()
     end.synchronize()
@@ -477,6 +483,7 @@ def cupy_stencil(args, kernel_start_event):
 
     with nvtx.annotate("CuPy-Stencil: Main Kernel"):
         u = kernel(u0, kernel_array, num_steps, ALPHA, DT)
+        cp.cuda.Stream.null.synchronize()
 
     end.record()
     end.synchronize()
