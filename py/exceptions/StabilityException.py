@@ -1,2 +1,0 @@
-class StabilityException(Exception):
-    pass
