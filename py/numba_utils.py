@@ -1,0 +1,241 @@
+from numba import cuda, float32
+from numba.cuda.cudadrv.devicearray import DeviceNDArray
+import numpy as np
+import math
+
+"""This module is explicitly defined for single-point precision float32."""
+
+def calculate_bpg(
+    shape: int | tuple[int, ...],
+    tpb: int | tuple[int, ...]
+) -> tuple[int, ...]:
+    if isinstance(shape, int):
+        shape = (shape,)
+
+    if isinstance(tpb, int):
+        tpb = (tpb,)
+
+    return tuple(math.ceil(s / t) for s, t in zip(shape, tpb))
+
+def axpy(a, x, y, tpb):
+    @cuda.jit
+    def _axpy_kernel(a, x, y, out):
+        i = cuda.grid(1) # type: ignore
+        if i < out.size:
+            out[i] = a * x[i] + y[i]
+
+
+    d_out = cuda.device_array(y.size, dtype=np.float32)
+    bpg = calculate_bpg(y.shape, tpb)
+    _axpy_kernel[bpg, tpb](a, x, y, d_out)
+
+    return d_out
+
+def spmv(A, x, tpb):
+    @cuda.jit
+    def _spmv_csr(rowptr, col, val, x, y):
+        r = cuda.grid(1) # type: ignore
+        if r < y.size:
+            acc = 0.0
+            for j in range(rowptr[r], rowptr[r + 1]):
+                acc += val[j] * x[col[j]]
+            y[r] = acc
+    
+    
+    d_out = cuda.device_array(x.size, dtype=np.float32)
+    bpg = calculate_bpg(A.shape, tpb)
+    _spmv_csr[bpg, tpb](A.indptr, A.indices, A.data, x, d_out)
+
+    return d_out
+
+def dot(A, B, tpb):
+    """ #! both x and y should be flattened """
+    @cuda.jit
+    def _dot_kernel(x, y, out, tpb):
+        """
+        The dot product can be defined naively through two kernels, element multiplication and sum reduction.
+        Element multiplication would be O(3N) : out[i] = a[i] * b[i]; 0 <= i < N.
+        Sum reduction would be O(1N): sum += out[i]; 0 <= i < N.
+        Thus the naive kernel would be O(4N) which can be reduced to O(2N) through the following dot kernel.
+        #! ovdje objasni razliku izmedju naive i ovog novog
+
+        The dot product kernel took inspiration from the following websites:
+        https://doc.sling.si/en/workshops/programming-gpu-cuda/04-programming/03-dotprod/#dot-product-optimized-usage-of-shared-memory-and-reduction
+        https://developer.download.nvidia.com/assets/cuda/files/reduction.pdf
+        """
+
+        sh     = cuda.shared.array(tpb, float32)
+        tid    = cuda.threadIdx.x
+        idx    = cuda.grid(1) # type: ignore
+        stride = cuda.gridsize(1)
+
+        # Element wise multiplication
+        acc = 0.0
+        while idx < x.size:
+            acc += x[idx] * y[idx]
+            idx += stride
+        sh[tid] = acc
+
+        cuda.syncthreads()
+
+        # Sum reduction (tree-based approach) #* can be optimized further
+        s = tpb // 2
+        while s > 0:
+            if tid < s:
+                sh[tid] += sh[tid + s]
+            cuda.syncthreads()
+            s //= 2
+        if tid == 0:
+            out[cuda.blockIdx.x] = sh[0]
+
+    
+    d_out = cuda.device_array(A.size, dtype=np.float32)
+    bpg = calculate_bpg(A.shape, tpb)
+    _dot_kernel[bpg, tpb](A, B, d_out)
+
+    out = d_out.copy_to_host()
+    return out.sum() #* CUDA: for (int b = 0; b < NBLK; ++b) result += h_partial[b];
+
+def arange(stop, tpb):
+    @cuda.jit
+    def _arange_kernel(stop, out):
+        i = cuda.grid(1) # type: ignore
+        if i < stop:
+            out[i] = i
+
+    
+    d_out = cuda.device_array(stop, dtype=np.float32)
+    bpg = calculate_bpg(stop, tpb)
+    _arange_kernel[bpg, tpb](stop, d_out)
+
+    return d_out
+
+def meshgrid_3d(x, y, z, tpb: tuple[int, ...]):
+    @cuda.jit
+    def _meshgrid_3d_kernel(x, y, z, X, Y, Z):
+        i, j, k = cuda.grid(3) # type: ignore
+        if i < x.size and j < y.size and k < z.size:
+            X[i, j, k] = x[i]
+            Y[i, j, k] = y[j]
+            Z[i, j, k] = z[k]
+    
+    
+    if len(tpb) != 3 or any(t <= 0 for t in tpb):
+        raise ValueError("tpb must contain 3 positive integers")
+        
+    X_out = cuda.device_array((x.size, y.size, z.size), dtype=np.float32)
+    Y_out = cuda.device_array((x.size, y.size, z.size), dtype=np.float32)
+    Z_out = cuda.device_array((x.size, y.size, z.size), dtype=np.float32)
+
+    bpg = (
+        (x.size + tpb[0] - 1) // tpb[0],
+        (y.size + tpb[1] - 1) // tpb[1],
+        (z.size + tpb[2] - 1) // tpb[2]
+    )
+    _meshgrid_3d_kernel[bpg, tpb](x, y, z, X_out, Y_out, Z_out)
+
+    return X_out, Y_out, Z_out
+
+def linspace(start, stop, num, tpb):
+    @cuda.jit
+    def _linspace_kernel(start, stop, num, out):
+        """ nesto ovako
+        It is quickly understood that utilizing the GPU is better than Numpy.
+        Pure Numba essentially creates kernels to replace CuPy, meaning that for simple constructs
+        like linspace or arrange, Numba has to define kernels to replace CuPy.
+        The most optimal scenario here is to use both Numba and CuPy to allow lower-level management
+        alongside simplified functions for defining device-side data.
+        """
+        i = cuda.grid(1) # type: ignore
+        if i < num:
+            delta = (stop - start) / (num-1)
+            out[i] = start + (delta*i)
+    
+    
+    d_out = cuda.device_array(num, dtype=np.float32)
+    bpg = calculate_bpg(num, tpb)
+    _linspace_kernel[bpg, tpb](start, stop, num, d_out)
+    
+    return d_out
+
+def init_gaussian(X, Y, Z, A, x0, sigma_initial, tpb):
+    """Defines the Gaussian bump initial condition u0."""
+    @cuda.jit
+    def _init_gaussian_kernel(X, Y, Z, u, A, x0, sigma_initial):
+        """Assumes x0 = y0 = z0"""
+        i, j, k = cuda.grid(3) # type: ignore
+        if i < X.shape[0] and j < X.shape[1] and k < X.shape[2]:
+            dx = X[i, j, k] - x0
+            dy = Y[i, j, k] - x0
+            dz = Z[i, j, k] - x0
+
+            u[i, j, k] = A * math.exp( -(dx**2 + dy**2 + dz**2) / (2.0 * sigma_initial**2))    
+    
+    
+    u = cuda.device_array(X.shape, dtype=np.float32)
+    bpg = calculate_bpg(X.shape, tpb)
+    _init_gaussian_kernel[bpg, tpb](X, Y, Z, u, A, x0, sigma_initial)
+
+    return u
+
+def fused_arange_scaled(N, scale, tpb):
+    """Fused function which mimics `np.arange(N) * scale` on the GPU."""
+    @cuda.jit
+    def fused_arange_scaled_kernel(N, scale, out):
+        i = cuda.grid(1) # type: ignore
+        if i < N:
+            out[i] = i * scale    
+    
+    
+    d_out = cuda.device_array(N, dtype=np.float32)
+    bpg = calculate_bpg(N, tpb)
+    fused_arange_scaled_kernel[bpg, tpb](N, scale, d_out)
+    
+    return d_out
+
+def compute_k_squared(KX, KY, KZ, dx, tpb):
+    @cuda.jit
+    def compute_k_squared_kernel(KX, KY, KZ, dx, out):
+        i, j, k = cuda.grid(3) # type: ignore
+
+        if i < out.shape[0] and j < out.shape[1] and k < out.shape[2]:
+            out[i, j, k] = (
+                2.0 * (math.cos(KX[i, j, k]) - 1.0) / (dx * dx) +
+                2.0 * (math.cos(KY[i, j, k]) - 1.0) / (dx * dx) +
+                2.0 * (math.cos(KZ[i, j, k]) - 1.0) / (dx * dx)
+            )    
+
+    
+    d_out = cuda.device_array(KX.shape, dtype=np.float32)
+    bpg = calculate_bpg(KX.shape, tpb)
+    compute_k_squared_kernel[bpg, tpb](KX, KY, KZ, dx, d_out)
+
+    return d_out
+
+# def init_sparse_laplacian_array(n: int, dx: float, tpb: tuple[int, ...]):
+#     @cuda.jit("void(float32[:]), void(float32[:]), void(float32[:])")
+#     def kernel(lower, middle, upper):
+#         i = cuda.grid(1) # type: ignore
+
+#         if i < middle.size:
+#             middle[i] = float32(-2.0)
+
+#         if i < lower.size:
+#             lower[i]  = float32(1.0)
+#             upper[i]  = float32(1.0)
+
+#         if i == lower.size-1:
+#             lower[i] = float32(2.0)
+
+#         if i == 0:
+#             upper[i] = float32(2.0)
+        
+        
+#     lower  = cuda.device_array(n-1, dtype=np.float32)
+#     middle = cuda.device_array(n, dtype=np.float32)
+#     upper  = cuda.device_array(n-1, dtype=np.float32)
+
+#     bpg = calculate_bpg()
+#     kernel[bpg, tpb](lower, middle, upper)
+        
+#     return 0

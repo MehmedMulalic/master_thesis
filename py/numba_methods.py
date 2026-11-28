@@ -1,92 +1,72 @@
+#TODO: ispricaj kako je pegla debugging raditi u numba jer nema dobar type hinting
+import os
+os.environ["NUMBA_CUDA_LOW_OCCUPANCY_WARNINGS"] = "0"
+
+import warnings
+from numba.core.errors import NumbaPerformanceWarning
+warnings.simplefilter("ignore", category=NumbaPerformanceWarning)
+
 from numba import cuda, float32
+from numba.cuda.cudadrv.devicearray import DeviceNDArray
+from exceptions import StabilityException, ConvergenceException
 import numpy as np
+import cupy as cp
 import math
-import StabilityException, ConvergenceException
+import nvtx
+import numba_utils as nu
 
-MAX_NNZ = 4_000_000_000     #! ovo zapravo treba da bude 4G * X bytes jer ovo nije 32GB VRAM
-K_E = 8.987551786214e9      # https://en.wikipedia.org/wiki/Coulomb%27s_law
+TYPE_ALIAS = np.float32
 
-#! podesi bpg, tpb u ostatku koda
-BPG = 1
-TPB = 256
+INTEGER_TYPE = {
+    np.float16: np.int16,
+    np.float32: np.int32,
+    np.float64: np.int64
+}[TYPE_ALIAS]
 
-@cuda.jit
-def axpy_kernel(a, x, y, out):
-    i = cuda.grid(1)
-    if i < out.size:
-        out[i] = a * x[i] + y[i]
+SIZEOF_TYPE = {
+    np.float32: 4,
+    np.float64: 8
+}[TYPE_ALIAS]
 
-@cuda.jit
-def spmv_csr(rowptr, col, val, x, y):
-    r = cuda.grid(1)
-    if r < y.size:
-        acc = 0.0
-        for j in range(rowptr[r], rowptr[r + 1]):
-            acc += val[j] * x[col[j]]
-        y[r] = acc
+K_E    = 8.987551786214e9      # https://en.wikipedia.org/wiki/Coulomb%27s_law
+ALPHA  = 1.6563e-4           # Thermal diffusivity of pure silver (99.9%) (m^2/s)
+DT     = 0.0003                 # Time step (s)
+PI     = 3.1415927
+TPB    = 512
+TPB_3D = (8, 8, 8)
 
-@cuda.jit
-def dot_kernel(x, y, out):
+def _init_heat_equation(args, stability=True) -> tuple[DeviceNDArray, float, int]:
     """
-    The dot product can be defined naively through two kernels, element multiplication and sum reduction.
-    Element multiplication would be O(3N) : out[i] = a[i] * b[i]; 0 <= i < N.
-    Sum reduction would be O(1N): sum += out[i]; 0 <= i < N.
-    Thus the naive kernel would be O(4N) which can be reduced to O(2N) through the following dot kernel.
-    #! ovdje objasni razliku izmedju naive i ovog novog
+    Defines inital values for numerical methods which solve the heat equation.
+    Assumes x0 = y0 = z0.
 
-    The dot product kernel took inspiration from the following websites:
-    https://doc.sling.si/en/workshops/programming-gpu-cuda/04-programming/03-dotprod/#dot-product-optimized-usage-of-shared-memory-and-reduction
-    https://developer.download.nvidia.com/assets/cuda/files/reduction.pdf
+    Returns the initial condition u0 stored on the device, spacing Δx, and the number of steps.
     """
+    A = 100.0                       # Peak temperature (°C)
+    sigma_initial = 0.2             # Initial width (m)
 
-    sh     = cuda.shared.array(TPB, float32)
-    tid    = cuda.threadIdx.x
-    idx    = cuda.grid(1)
-    stride = cuda.gridsize(1)
+    x0 = 0.5                        # Center
+    Lx = Ly = Lz = 1.0              # Domain limit (metres)
+    nx = ny = nz = args.grid_size
 
-    # Element wise multiplication
-    acc = 0.0
-    while idx < x.size:
-        acc += x[idx] * y[idx]
-        idx += stride
-    sh[tid] = acc
+    dx = Lx / (nx - 1)              # x spacing (we assume dx=dy=dz in this case)
+    t_final = 60                    # Final time step (s)
+    num_steps = round(t_final / DT)
 
-    cuda.syncthreads()
+    # Stability
+    r = ALPHA * DT / dx**2
+    if (r > 1/6) and stability:
+        raise StabilityException(f"Unstable simulation; must be below 0.167. Current r: {r}")
 
-    # Sum reduction (tree-based approach) #* can be optimized further
-    s = TPB // 2
-    while s > 0:
-        if tid < s:
-            sh[tid] += sh[tid + s]
-        cuda.syncthreads()
-        s //= 2
-    if tid == 0:
-        out[cuda.blockIdx.x] = sh[0]
+    x = nu.linspace(0.0, Lx, nx, TPB)
+    y = nu.linspace(0.0, Ly, ny, TPB)
+    z = nu.linspace(0.0, Lz, nz, TPB)
+    X, Y, Z = nu.meshgrid_3d(x, y, z, TPB_3D)
 
-def axpy(a, x, y):
-    d_out = cuda.device_array(y.size)
-    bpg = (y.size + TPB - 1) // TPB
-    axpy_kernel[bpg, TPB](a, x, y, d_out)
+    # Initial condition (Gaussian bump)
+    u0 = nu.init_gaussian(X, Y, Z, A, x0, sigma_initial, TPB_3D)
 
-    out = d_out.copy_to_host()
-    return out
-
-def spmv(A, x):
-    y = cuda.device_array(x.size)
-    bpg = (x.size + TPB - 1) // TPB
-    spmv_csr[bpg, TPB](A.indptr, A.indices, A.data, x, y)
-
-    out = y.copy_to_host()
-    return y
-
-def dot(x, y):
-    """ #! both x and y should be flattened """
-    d_out = cuda.device_array(x.size, dtype=np.float32)
-    bpg = (x.size + TPB - 1) // TPB
-    dot_kernel[bpg, TPB](x, y, d_out)
-
-    out = d_out.copy_to_host()
-    return out.sum() #* CUDA: for (int b = 0; b < NBLK; ++b) result += h_partial[b];
+    return u0, dx, num_steps
 
 def numba_monte_carlo(args, kernel_start_event):
     """
@@ -310,69 +290,73 @@ def numba_dcs(args, kernel_start_event):
 
 def numba_spectral(args, kernel_start_event):
     """
-    Solve the 3D heat equation using a spectral method.
+    Solve the 3D heat equation using spectral evolution.
+    Uses DCT-II for Neumann boundary conditions.
+    Assumes equal spacing in all three dimensions (dx=dy=dz). Will not work for unequal spacing.
+
+    Stability is unconditionally stable for this numerical method.
+
     1. Transform the initial temperature field to frequency space
-    2. Evolve the frequency modes over time and transform back to the spatial domain
+    2. Evolve the frequency modes over time
+    3. Transform back to the spatial domain
     """
+
+    from cupyx.scipy.fft import dctn, idctn
+
+    print(f"\nGrid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
+
     @cuda.jit
-    def kernel(output, u0, alpha, k_squared, dt, num_steps):
-        x, y, z = cuda.grid(3)
-        """
-        Ovdje bi najbolje bilo iskoristiti cupy fft i onda numba kernel za norm.
-        A zasto bas ovako kad bi se pitalo, objasnjenje je jednostavno.
-        Nece niko FFT praviti rucno kad je to vec odradjena funkcija, postoje vec
-        optimalni algoritmi za to tako da ako mi treba FFT koristicu neki library.
-        Eh sad, numba nema nikakv library za to, a cesto se desi da cupy i numba
-        zajedno rade, tako da je smisleno koristiti cupy u ovom slucaju cisto da
-        bi se cuFFT invoke-o jer Numba nema funkcionalnost da zove NVIDIA APIs direktno.
-        Tako da se moze zakljuciti iz navedenog da CuPy u ovom slucaju se koristi kao
-        zamjena da se invoke-a NVIDI API, cuFFT u ovo slucaju, te ostatak koda
-        koristi Numba-u tako da se moze zakljuciti da ovo ne utice na Numba istrazivanje.
-        """
+    def compute_evolution_operator(k_squared, evolution_operator, alpha, dt):
+        i, j, k = cuda.grid(3) # type: ignore
 
-    A = 100.0                       # Peak temperature (°C)
-    sigma_initial = 0.2             # Initial width (m)
-    alpha = 1.6563e-4               # Thermal diffusivity of pure silver (99.9%) (m^2/s)
+        if (i < k_squared.shape[0] and
+            j < k_squared.shape[1] and
+            k < k_squared.shape[2]):
 
-    x0 = y0 = z0 = 0.5              # Center
-    Lx = Ly = Lz = 1.0              # Domain limit (metres)
-    nx = ny = nz = args.grid_size
+            evolution_operator[i, j, k] = math.exp(float32(alpha) * k_squared[i, j, k] * float32(dt))
 
-    dx = Lx / (nx - 1)              # x spacing
-    dy = Ly / (ny - 1)              # y spacing
-    dz = Lz / (nz - 1)              # z spacing
-    dt = 0.0003                     # Time step (s)
-    t_final = 60                    # Final time step (s)
-    num_steps = round(t_final / dt)
+    @cuda.jit
+    def evolve_kernel(u_hat, evolution_operator):
+        i = cuda.grid(1) # type: ignore
+        if i < u_hat.size:
+            u_hat[i] *= evolution_operator[i]
 
-    x = np.linspace(0.0, Lx, nx)
-    y = np.linspace(0.0, Ly, ny)
-    z = np.linspace(0.0, Lz, nz)
-    X, Y, Z = np.meshgrid(x, y, z)
+    def kernel(u, k_squared, num_steps):
+        u_hat = dctn(u)
+        evolution_operator = cuda.device_array(k_squared.shape, dtype=np.float32)
 
-    # Initial condition (Gaussian bump)
-    u0 = A * np.exp( -((X - x0)**2 + (Y - y0)**2 + (Z - z0)**2) / (2 * sigma_initial**2) )
-    d_u0 = cuda.to_device(u0)
-    N = u0.shape[0]
+        bpg_3d = nu.calculate_bpg(k_squared.shape, TPB_3D)
+        compute_evolution_operator[bpg_3d, TPB_3D](k_squared, evolution_operator, ALPHA, DT)
+
+        u_hat_flat = u_hat.ravel()
+        evolution_flat = evolution_operator.ravel()
+
+        bpg = nu.calculate_bpg(u_hat_flat.size, TPB)
+        for _ in range(num_steps):
+            evolve_kernel[bpg, TPB](u_hat_flat, evolution_flat)
+
+        return idctn(u_hat).real
+
+
+    with nvtx.annotate("Numba-Spectral: Value Init"):
+        u0, dx, num_steps = _init_heat_equation(args, stability=False)
+        u0 = cp.asarray(u0)
+        N = args.grid_size
             
-    # Frequency grid
-    kx = np.pi * np.arange(N) / N
-    ky = np.pi * np.arange(N) / N
-    kz = np.pi * np.arange(N) / N
-    KX, KY, KZ = np.meshgrid(kx, ky, kz)
-    
-    # Eigenvalues for Neumann BC
-    k_squared = (
-        2 * (np.cos(KX) - 1) / dx**2 +
-        2 * (np.cos(KY) - 1) / dy**2 +
-        2 * (np.cos(KZ) - 1) / dz**2
-    )
+        # Frequency grid
+        kx = nu.fused_arange_scaled(N, PI / N, TPB)
+        ky = nu.fused_arange_scaled(N, PI / N, TPB)
+        kz = nu.fused_arange_scaled(N, PI / N, TPB)
+        KX, KY, KZ = nu.meshgrid_3d(kx, ky, kz, TPB_3D)
+        
+        # Eigenvalues for Neumann BC
+        k_squared = nu.compute_k_squared(KX, KY, KZ, dx, TPB_3D)
 
-    u_final = cuda.device_array((nx, ny, nz), dtype=np.float32)
-
-    # Warm up
-    kernel[BPG, TPB](u_final, u0, alpha, k_squared, dt, 1)
-    u_final = cuda.to_device(np.zeros())
+    # Kernel
+    with nvtx.annotate("Numba-Spectral: Warm-Up Kernel"):
+        cuda.synchronize()
+        kernel(u0, k_squared, 1)
+        cuda.synchronize()
 
     start = cuda.event()
     end = cuda.event()
@@ -380,13 +364,15 @@ def numba_spectral(args, kernel_start_event):
     kernel_start_event.set()
     start.record()
 
-    kernel[BPG, TPB](u0, alpha, k_squared, dt, num_steps)
+    with nvtx.annotate("Numba-Spectral: Main Kernel"):
+        u_final = kernel(u0, k_squared, num_steps)
+        cuda.synchronize()
 
     end.record()
     end.synchronize()
 
     elapsed = cuda.event_elapsed_time(start, end)
-    sum_total = u_final.copy_to_host().sum().item()
+    sum_total = cp.sum(u_final).item()
 
     return elapsed, sum_total
 
