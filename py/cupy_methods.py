@@ -314,10 +314,9 @@ def cupy_spectral(args, kernel_start_event):
 
     def kernel(u0, k_squared, num_steps, alpha, dt):
         u_hat = dctn(u0)
-        evolution_operator = cp.exp(alpha * k_squared * dt)
+        evolution_operator = cp.exp(alpha * k_squared * dt * num_steps)
         
-        for _ in range(num_steps):
-            u_hat = cp.multiply(u_hat, evolution_operator, out=u_hat)
+        u_hat = cp.multiply(u_hat, evolution_operator, out=u_hat)
         
         u_final = idctn(u_hat).real
         return u_final
