@@ -29,6 +29,8 @@ NUM_METHOD = {
     "stencil"   : "Stencil",
 }
 
+logging.getLogger("numba").setLevel(logging.WARNING)
+logging.getLogger("numba_cuda").setLevel(logging.WARNING)
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(message)s",
@@ -271,7 +273,7 @@ def print_workload_(message):
     logging.info("")
     logging.info("GPU Summary:")
     logging.info(f"  * Runtime  :    {message['runtime_ms']:,.3f} ms")
-    logging.info(f"  * Result   :    {message['result']}")
+    logging.info(f"  * Result   :    {message['result']:,.3f}")
     logging.info("")
 
 def print_gpu_(message):
