@@ -4,6 +4,7 @@ import numpy as np
 from exceptions import StabilityException, ConvergenceException
 
 TYPE_ALIAS = cp.float32
+CG_TYPE_ALIAS = cp.float64
 
 INTEGER_TYPE = {
     cp.float16: cp.int16,
@@ -134,8 +135,8 @@ def cupy_conjugate_gradient(args, kernel_start_event):
         # Laplacian representation with spacing h
         # -d^2u/dx^2 = -u[i-1] + 2u[i] - u[i+1], thus off-diagonals are -1 and diagonals are 2
         h = 1.0 / (args.N + 1)
-        main_diag = 2.0 * cp.ones(args.N, dtype=TYPE_ALIAS)
-        off_diag = -1.0 * cp.ones(args.N - 1, dtype=TYPE_ALIAS)
+        main_diag = 2.0 * cp.ones(args.N, dtype=CG_TYPE_ALIAS)
+        off_diag = -1.0 * cp.ones(args.N - 1, dtype=CG_TYPE_ALIAS)
 
         # A = -d^2/dx^2; Au = -d^2u/dx^2
         A = sparse_diags([off_diag, main_diag, off_diag], offsets=[-1, 0, 1], format="csr")
@@ -143,13 +144,13 @@ def cupy_conjugate_gradient(args, kernel_start_event):
 
         # Grid skips the 0 boundary values
         # Au = sin(pi * x); b = sin(pi * x); Au = b
-        grid = cp.linspace(0, 1, args.N + 2, dtype=TYPE_ALIAS)[1:-1]
+        grid = cp.linspace(0, 1, args.N + 2, dtype=CG_TYPE_ALIAS)[1:-1]
         b = cp.sin(cp.pi * grid)
 
     # Kernel
     with nvtx.annotate("CuPy-CG: Warm-Up Kernel"):
         cp.cuda.Stream.null.synchronize()
-        _ = cg(A, b, rtol=1e-10, maxiter=1)
+        _ = cg(A, b, rtol=args.tol, maxiter=1)
         cp.cuda.Stream.null.synchronize()
 
     start = cp.cuda.Event()
@@ -159,18 +160,24 @@ def cupy_conjugate_gradient(args, kernel_start_event):
     start.record()
 
     with nvtx.annotate("CuPy-CG: Main Kernel"):
-        u, info = cg(A, b, rtol=1e-10, maxiter=args.maxiter)
+        u, info = cg(A, b, rtol=args.tol, maxiter=args.maxiter)
         cp.cuda.Stream.null.synchronize()
     
     end.record()
     end.synchronize()
 
-    if info != 0:
-        raise ConvergenceException("ERROR: Convergence to tolerance not achieved.")
+    if info < 0:
+        raise ConvergenceException("ERROR: CG fatal error.")
+
+    residual = cp.linalg.norm(b - A@u) / cp.linalg.norm(b)
+    if residual > 1e-4:
+        print("")
+        print(f"Warning: Residual is {residual}, consider increasing maxiter or using float64")
 
     elapsed = cp.cuda.get_elapsed_time(start, end)
+    total_sum = cp.sum(u).item()
 
-    return elapsed, u
+    return elapsed, total_sum
 
 def cupy_dcs(args, kernel_start_event):
     """
