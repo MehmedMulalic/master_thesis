@@ -412,65 +412,49 @@ def numba_stencil(args, kernel_start_event):
     Explicit 7-point stencil for the 3D heat equation.
     Assumes equal spacing in all three dimensions (dx=dy=dz). Will not work for unequal spacing.
 
-    Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
+    This implementation deefines an explicit stencil kernel instead of defining a laplacian kernel and
+    convolving the heat matrix. This is possible due to Numba's access to thread-level management.
 
-    The stencil is calculated by convolving the laplacian kernel.
+    Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
     Uses the 'reflect' mode as per defined Neumann boundary condition.
     """
+
+    print(f"\nGrid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
+
     @cuda.jit
-    def kernel(u, u_step, alpha, dx, dy, dz, grid_size, dt):
-        i, j, k = cuda.grid(3)
+    def kernel(u, u_step, N, dx, alpha, dt):
+        i, j, k = cuda.grid(3) # type: ignore
 
-        # 1 <= i, j, k < last_index; where last index is grid_size-1
-        if 1 <= i < grid_size-1 and 1 <= j < grid_size-1 and 1 <= k < grid_size-1:
-            dudx2 = (u[i+1, j, k] - 2*u[i, j, k] + u[i-1, j, k]) / dx**2
-            dudy2 = (u[i, j+1, k] - 2*u[i, j, k] + u[i, j-1, k]) / dy**2
-            dudz2 = (u[i, j, k+1] - 2*u[i, j, k] + u[i, j, k-1]) / dz**2
+        if i >= N or j >= N or k >= N:
+            return
 
-            u_step[i, j] = u[i, j, z] + alpha * dt * (dudx2 + dudy2 + dudz2)
+        # Neumann BC
+        i_plone = i+1 if i < N-1 else i
+        i_mione = i-1 if i > 0 else i
+        j_plone = j+1 if j < N-1 else j
+        j_mione = j-1 if j > 0 else j
+        k_plone = k+1 if k < N-1 else k
+        k_mione = k-1 if k > 0 else k
 
-    A = 100.0                       # Peak temperature (°C)
-    sigma_initial = 0.2             # Initial width (m)
-    alpha = 1.6563e-4               # Thermal diffusivity of pure silver (99.9%) (m^2/s)
+        center = u[i, j, k]
+        laplacian = (u[i_plone, j, k] + u[i_mione, j, k] +
+                     u[i, j_plone, k] + u[i, j_mione, k] +
+                     u[i, j, k_plone] + u[i, j, k_mione] - 6*center) / dx**2
+        
+        u_step[i, j, k] = u[i, j, k] + (alpha * dt * laplacian)
 
-    x0 = y0 = z0 = 0.5              # Center
-    Lx = Ly = Lz = 1.0              # Domain limit (metres)
-    nx = ny = nz = args.grid_size
 
-    dx = Lx / (nx - 1)              # x spacing
-    dy = Ly / (ny - 1)              # y spacing
-    dz = Lz / (nz - 1)              # z spacing
-    dt = 0.0003                     # Time step (s)
-    t_final = 60                    # Final time step (s)
-    num_steps = round(t_final / dt)
-
-    # Stability
-    r = alpha * dt / dx**3
-    if (r > 1/6):
-        raise StabilityException(f"Unstable simulation; must be below 0.167. Current r: {r}")
-
-    x = np.linspace(0.0, Lx, nx)
-    y = np.linspace(0.0, Ly, ny)
-    z = np.linspace(0.0, Lz, nz)
-    X, Y, Z = np.meshgrid(x, y, z)
-
-    # Initial condition (Gaussian bump)
-    u0 = A * np.exp( -((X - x0)**2 + (Y - y0)**2 + (Z - z0)**2) / (2 * sigma_initial**2) )
-
-    u_gpu = cuda.to_device(u0.copy())
-    u_step_gpu = cuda.to_device(u0.copy())
+    with nvtx.annotate("Numba-Stencil: Value Init"):
+        u, dx, num_steps = _init_heat_equation(args)
+        N = u.shape[0]
+        u_step = cuda.device_array(u.shape, dtype=u.dtype)
+        bpg = nu.calculate_bpg(u.shape, TPB_3D)
 
     # Kernel
-    tpb = (8, 8, 8)
-    bpg_x = (args.grid_size + (tpb[0] - 1)) // tpb[0]
-    bpg_y = (args.grid_size + (tpb[1] - 1)) // tpb[1]
-    bpg_z = (args.grid_size + (tpb[2] - 1)) // tpb[2]
-    bpg = (bpg_x, bpg_y, bpg_z)
-
-    # Warm up
-    kernel[bpg, tpb](u_gpu, u_step_gpu, alpha, dx, dy, dz, 3, dt)
-    u_gpu = cuda.to_device(u0.copy())
-    u_step_gpu = cuda.to_device(u0.copy())
+    with nvtx.annotate("Numba-Stencil: Warm-Up Kernel"):
+        cuda.synchronize()
+        kernel[bpg, TPB_3D](u, u_step, N, dx, ALPHA, DT)
+        cuda.synchronize()
 
     start = cuda.event()
     end = cuda.event()
@@ -478,17 +462,22 @@ def numba_stencil(args, kernel_start_event):
     kernel_start_event.set()
     start.record()
 
-    for step in range(num_steps):
-        kernel[bpg, tpb](u_gpu, u_step_gpu, alpha, dx, dy, dz, args.grid_size, dt)
-        u_gpu, u_step_gpu = u_step_gpu, u_gpu
+    with nvtx.annotate("Numba-Stencil: Main Kernel"):
+        for _ in range(num_steps):
+            kernel[bpg, TPB_3D](u, u_step, N, dx, ALPHA, DT)
+            u, u_step = u_step, u
+
+        cuda.synchronize()
 
     end.record()
     end.synchronize()
 
+    cp_u = cp.asarray(u)
     elapsed = cuda.event_elapsed_time(start, end)
-    sum_total = cp_sum(u_gpu.copy_to_host()).item()
+    sum_total = cp.sum(cp_u).item()
 
     return elapsed, sum_total
+
 
 if __name__ == "__main__":
     raise SystemExit(
