@@ -41,7 +41,6 @@ logging.basicConfig(
     ]
 )
 
-#TODO: t_final could be added as an argument for the heat equation
 def parse_args():
     parser = ArgumentParser(
         description="Run the multi-framework GPU solver.",
@@ -131,6 +130,13 @@ def parse_args():
         default=200,
         help="Amount of iterations for Sparse Matrix-Vector Multiplication. " \
             "Default is 200.",
+    )
+
+    parser.add_argument(
+        "--t-final",
+        type=float,
+        default=5,
+        help="The duration for the simulation in minutes. Default is 5 minutes."
     )
 
     args = parser.parse_args()

@@ -46,8 +46,10 @@ def _init_heat_equation(args, stability=True):
     nx = ny = nz = args.grid_size
 
     dx = Lx / (nx - 1)              # x spacing (we assume dx=dy=dz in this case)
-    t_final = 60                    # Final time step (s)
-    num_steps = round(t_final / DT)
+    t = round(60 * args.t_final)    # Final time step (s)
+    num_steps = round(t / DT)
+
+    print(f"Simulation duration: {t} seconds")
 
     # Stability
     r = ALPHA * DT / dx**2          # Holds only if equal spacing dx=dy=dz
