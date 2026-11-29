@@ -273,7 +273,7 @@ def workload(queue, args, kernel_start_event):
             "message": "An error occured"
         })
 
-def print_workload_(message):
+def _print_workload(message):
     print("\r" + " " * 100 + "\r", end="")
     logging.info("")
     logging.info("GPU Summary:")
@@ -281,7 +281,7 @@ def print_workload_(message):
     logging.info(f"  * Result   :    {message['result']:,.3f}")
     logging.info("")
 
-def print_gpu_(message):
+def _print_gpu(message):
     gpu = message["gpu"]
     mem_used = message["mem_used"]
     mem_total = message["mem_total"]
@@ -298,7 +298,7 @@ def print_gpu_(message):
         flush=True
     )
 
-def print_validate_(message): #! ovo treba staviti u logging
+def _print_validate(message): #! ovo treba staviti u logging
     cpu_result = message['cpu_result']
     gpu_result = message['gpu_result']
     difference = abs(cpu_result - gpu_result)
@@ -352,13 +352,13 @@ if __name__ == "__main__":
                 logging.info(f"Driver version  : {message['driver']}")
             
             elif message["type"] == "validate":
-                print_validate_(message)
+                _print_validate(message)
 
             elif message["type"] == "gpu":
-                print_gpu_(message)
+                _print_gpu(message)
 
             elif message["type"] == "workload":
-                print_workload_(message)
+                _print_workload(message)
 
             try:
                 message = queue.get_nowait()
@@ -373,7 +373,7 @@ if __name__ == "__main__":
             break
 
         if message["type"] == "workload":
-            print_workload_(message)
+            _print_workload(message)
 
     stop_event.set()
 

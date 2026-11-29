@@ -21,21 +21,6 @@ K_E = 8.987551786214e9      # https://en.wikipedia.org/wiki/Coulomb%27s_law
 ALPHA = 1.6563e-4           # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 DT = 0.0003                 # Time step (s)
 
-#* This might not be needed since solver.py queries this
-def _check_memory_usage(array_size):
-    free, total = cp.cuda.Device().mem_info
-    print(f"Free VRAM: {free/1024**2:,} ({100 * free/total:.2f}%) MB")
-    
-    safety_margin = 1.2
-    required_bytes = SIZEOF_TYPE * array_size * safety_margin
-
-    if required_bytes > free:
-        raise MemoryError(
-            f"ERROR: Requested parameter\n"
-            f"REQUIRES: {required_bytes/1024**2:,} MB. Currently\n"
-            f"AVAILABLE: {free/1024**2:,} MB."
-        )
-
 def _init_heat_equation(args, stability=True):
     """Defines inital values for numerical methods which solve the heat equation."""
     A = 100.0                       # Peak temperature (°C)
@@ -103,8 +88,6 @@ def cupy_monte_carlo(args, kernel_start_event):
     print(f"Problem size N  :    {args.N:>10,}")
     print(f"Dimension d     :    {args.d:>10,}")
 
-    # _check_memory_usage(args.N*args.d)
-
     #TODO: Change to Philox RNG
     def kernel(seed=None):
         if seed is None:
@@ -162,8 +145,6 @@ def cupy_conjugate_gradient(args, kernel_start_event):
     print()
     print(f"Problem size N           :    {args.N:>10,}")
     print(f"Maximum iteration count  :    {args.maxiter:>10,}")
-
-    # _check_memory_usage(args.N*6)
 
     with nvtx.annotate("CuPy-CG: Value Init"):
         # Laplacian representation with spacing h
@@ -225,8 +206,6 @@ def cupy_dcs(args, kernel_start_event):
     print()
     print(f"Grid size            :    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
     print(f"Number of particles  :    {args.particle_count:,}")
-
-    # _check_memory_usage(args.particle_count*4)
 
     def kernel(atoms, chunk=1 << 16, k_e=K_E):
         nx = ny = nz = args.grid_size
@@ -308,9 +287,6 @@ def cupy_spectral(args, kernel_start_event):
 
     print(f"\nGrid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
 
-    # array_size = (args.N*3) + (args.N**2 * 4)
-    # _check_memory_usage(array_size)
-
     def kernel(u0, k_squared, num_steps, alpha, dt):
         u_hat = dctn(u0)
         evolution_operator = cp.exp(alpha * k_squared * dt * num_steps)
@@ -378,8 +354,6 @@ def cupy_spmv(args, kernel_start_event):
     print()
     print(f"Grid size             :    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
     print(f"Number of iterations  :    {args.iterations:,}")
-
-    # _check_memory_usage(args.grid_size**6 + args.grid_size**3)
 
     def init_sparse_laplacian_array(n, dx):
         lower  = cp.ones(n-1, dtype=TYPE_ALIAS)

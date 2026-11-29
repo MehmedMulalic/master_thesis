@@ -19,7 +19,7 @@ def calculate_bpg(
 
 def axpy(a, x, y, tpb):
     @cuda.jit
-    def _axpy_kernel(a, x, y, out):
+    def axpy_kernel(a, x, y, out):
         i = cuda.grid(1) # type: ignore
         if i < out.size:
             out[i] = a * x[i] + y[i]
@@ -27,31 +27,33 @@ def axpy(a, x, y, tpb):
 
     d_out = cuda.device_array(y.size, dtype=np.float32)
     bpg = calculate_bpg(y.shape, tpb)
-    _axpy_kernel[bpg, tpb](a, x, y, d_out)
+    axpy_kernel[bpg, tpb](a, x, y, d_out)
 
     return d_out
 
 def spmv(A, x, tpb):
     @cuda.jit
-    def _spmv_csr(rowptr, col, val, x, y):
-        r = cuda.grid(1) # type: ignore
-        if r < y.size:
+    def spmv_csr(indptr, indices, data, x, y):
+        i = cuda.grid(1) # type: ignore
+        if i < y.size:
             acc = 0.0
-            for j in range(rowptr[r], rowptr[r + 1]):
-                acc += val[j] * x[col[j]]
-            y[r] = acc
+            for j in range(indptr[i], indptr[i + 1]):
+                acc += data[j] * x[indices[j]]
+
+            y[i] = acc
     
     
     d_out = cuda.device_array(x.size, dtype=np.float32)
     bpg = calculate_bpg(A.shape, tpb)
-    _spmv_csr[bpg, tpb](A.indptr, A.indices, A.data, x, d_out)
+    spmv_csr[bpg, tpb](A.indptr, A.indices, A.data, x, d_out)
 
     return d_out
 
+#TODO: predji preko ovog
 def dot(A, B, tpb):
     """ #! both x and y should be flattened """
     @cuda.jit
-    def _dot_kernel(x, y, out, tpb):
+    def dot_kernel(x, y, out, tpb):
         """
         The dot product can be defined naively through two kernels, element multiplication and sum reduction.
         Element multiplication would be O(3N) : out[i] = a[i] * b[i]; 0 <= i < N.
@@ -78,7 +80,8 @@ def dot(A, B, tpb):
 
         cuda.syncthreads()
 
-        # Sum reduction (tree-based approach) #* can be optimized further
+        # Sum reduction (tree-based approach)
+        #* can be optimized further
         s = tpb // 2
         while s > 0:
             if tid < s:
@@ -91,14 +94,15 @@ def dot(A, B, tpb):
     
     d_out = cuda.device_array(A.size, dtype=np.float32)
     bpg = calculate_bpg(A.shape, tpb)
-    _dot_kernel[bpg, tpb](A, B, d_out)
+    dot_kernel[bpg, tpb](A, B, d_out)
 
+    #TODO: shouldnt this be on the device?
     out = d_out.copy_to_host()
     return out.sum() #* CUDA: for (int b = 0; b < NBLK; ++b) result += h_partial[b];
 
 def arange(stop, tpb):
     @cuda.jit
-    def _arange_kernel(stop, out):
+    def arange_kernel(stop, out):
         i = cuda.grid(1) # type: ignore
         if i < stop:
             out[i] = i
@@ -106,13 +110,13 @@ def arange(stop, tpb):
     
     d_out = cuda.device_array(stop, dtype=np.float32)
     bpg = calculate_bpg(stop, tpb)
-    _arange_kernel[bpg, tpb](stop, d_out)
+    arange_kernel[bpg, tpb](stop, d_out)
 
     return d_out
 
-def meshgrid_3d(x, y, z, tpb: tuple[int, ...]):
+def meshgrid_3d(x, y, z, tpb: tuple[int, int, int]):
     @cuda.jit
-    def _meshgrid_3d_kernel(x, y, z, X, Y, Z):
+    def meshgrid_3d_kernel(x, y, z, X, Y, Z):
         i, j, k = cuda.grid(3) # type: ignore
         if i < x.size and j < y.size and k < z.size:
             X[i, j, k] = x[i]
@@ -132,15 +136,14 @@ def meshgrid_3d(x, y, z, tpb: tuple[int, ...]):
         (y.size + tpb[1] - 1) // tpb[1],
         (z.size + tpb[2] - 1) // tpb[2]
     )
-    _meshgrid_3d_kernel[bpg, tpb](x, y, z, X_out, Y_out, Z_out)
+    meshgrid_3d_kernel[bpg, tpb](x, y, z, X_out, Y_out, Z_out)
 
     return X_out, Y_out, Z_out
 
 def linspace(start, stop, num, tpb):
     @cuda.jit
-    def _linspace_kernel(start, stop, num, out):
+    def linspace_kernel(start, stop, num, out):
         """ nesto ovako
-        It is quickly understood that utilizing the GPU is better than Numpy.
         Pure Numba essentially creates kernels to replace CuPy, meaning that for simple constructs
         like linspace or arrange, Numba has to define kernels to replace CuPy.
         The most optimal scenario here is to use both Numba and CuPy to allow lower-level management
@@ -154,29 +157,28 @@ def linspace(start, stop, num, tpb):
     
     d_out = cuda.device_array(num, dtype=np.float32)
     bpg = calculate_bpg(num, tpb)
-    _linspace_kernel[bpg, tpb](start, stop, num, d_out)
+    linspace_kernel[bpg, tpb](start, stop, num, d_out)
     
     return d_out
 
 def init_gaussian(X, Y, Z, A, x0, sigma_initial, tpb):
-    """Defines the Gaussian bump initial condition u0."""
+    """Defines the Gaussian initial condition u0. Assumes x0 = y0 = z0"""
     @cuda.jit
-    def _init_gaussian_kernel(X, Y, Z, u, A, x0, sigma_initial):
-        """Assumes x0 = y0 = z0"""
+    def init_gaussian_kernel(X, Y, Z, u0, A, x0, sigma_initial):
         i, j, k = cuda.grid(3) # type: ignore
         if i < X.shape[0] and j < X.shape[1] and k < X.shape[2]:
             dx = X[i, j, k] - x0
             dy = Y[i, j, k] - x0
             dz = Z[i, j, k] - x0
 
-            u[i, j, k] = A * math.exp( -(dx**2 + dy**2 + dz**2) / (2.0 * sigma_initial**2))    
+            u0[i, j, k] = A * math.exp( -(dx**2 + dy**2 + dz**2) / (float32(2.0) * sigma_initial**2))    
     
     
-    u = cuda.device_array(X.shape, dtype=np.float32)
+    u0 = cuda.device_array(X.shape, dtype=np.float32)
     bpg = calculate_bpg(X.shape, tpb)
-    _init_gaussian_kernel[bpg, tpb](X, Y, Z, u, A, x0, sigma_initial)
+    init_gaussian_kernel[bpg, tpb](X, Y, Z, u0, A, x0, sigma_initial)
 
-    return u
+    return u0
 
 def fused_arange_scaled(N, scale, tpb):
     """Fused function which mimics `np.arange(N) * scale` on the GPU."""
@@ -200,9 +202,9 @@ def compute_k_squared(KX, KY, KZ, dx, tpb):
 
         if i < out.shape[0] and j < out.shape[1] and k < out.shape[2]:
             out[i, j, k] = (
-                2.0 * (math.cos(KX[i, j, k]) - 1.0) / (dx * dx) +
-                2.0 * (math.cos(KY[i, j, k]) - 1.0) / (dx * dx) +
-                2.0 * (math.cos(KZ[i, j, k]) - 1.0) / (dx * dx)
+                float32(2.0) * (math.cos(KX[i, j, k]) - float32(1.0)) / (dx**2) +
+                float32(2.0) * (math.cos(KY[i, j, k]) - float32(1.0)) / (dx**2) +
+                float32(2.0) * (math.cos(KZ[i, j, k]) - float32(1.0)) / (dx**2)
             )    
 
     
