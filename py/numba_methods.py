@@ -323,11 +323,9 @@ def numba_spectral(args, kernel_start_event):
         if i < u_hat.size:
             u_hat[i] *= evolution_operator[i]
 
-    def kernel(u, k_squared, num_steps):
+    def kernel(u, k_squared, num_steps, bpg_3d):
         u_hat = dctn(u)
-        evolution_operator = cuda.device_array(k_squared.shape, dtype=np.float32)
-
-        bpg_3d = nu.calculate_bpg(k_squared.shape, TPB_3D)
+        evolution_operator = cuda.device_array(k_squared.shape, dtype=TYPE_ALIAS)
         compute_evolution_operator[bpg_3d, TPB_3D](k_squared, evolution_operator, ALPHA, DT*num_steps)
 
         u_hat_flat = u_hat.ravel()
@@ -343,7 +341,7 @@ def numba_spectral(args, kernel_start_event):
         u0, dx, num_steps = _init_heat_equation(args, stability=False)
         u0 = cp.asarray(u0)
         N = args.grid_size
-            
+
         # Frequency grid
         kx = nu.fused_arange_scaled(N, PI / N, TPB)
         ky = nu.fused_arange_scaled(N, PI / N, TPB)
@@ -352,11 +350,12 @@ def numba_spectral(args, kernel_start_event):
         
         # Eigenvalues for Neumann BC
         k_squared = nu.compute_k_squared(KX, KY, KZ, dx, TPB_3D)
+        bpg_3d = nu.calculate_bpg(k_squared.shape, TPB_3D)
 
     # Kernel
     with nvtx.annotate("Numba-Spectral: Warm-Up Kernel"):
         cuda.synchronize()
-        kernel(u0, k_squared, 1)
+        kernel(u0, k_squared, 1, bpg_3d)
         cuda.synchronize()
 
     start = cuda.event()
@@ -366,7 +365,7 @@ def numba_spectral(args, kernel_start_event):
     start.record()
 
     with nvtx.annotate("Numba-Spectral: Main Kernel"):
-        u_final = kernel(u0, k_squared, num_steps)
+        u_final = kernel(u0, k_squared, num_steps, bpg_3d)
         cuda.synchronize()
 
     end.record()
