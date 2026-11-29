@@ -306,14 +306,14 @@ def numba_spectral(args, kernel_start_event):
     print(f"\nGrid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
 
     @cuda.jit
-    def compute_evolution_operator(k_squared, evolution_operator, alpha, dt):
+    def compute_evolution_operator(k_squared, evolution_operator, alpha, t):
         i, j, k = cuda.grid(3) # type: ignore
 
         if (i < k_squared.shape[0] and
             j < k_squared.shape[1] and
             k < k_squared.shape[2]):
 
-            evolution_operator[i, j, k] = math.exp(float32(alpha) * k_squared[i, j, k] * float32(dt))
+            evolution_operator[i, j, k] = math.exp(float32(alpha) * k_squared[i, j, k] * float32(t))
 
     @cuda.jit
     def evolve_kernel(u_hat, evolution_operator):
@@ -326,14 +326,13 @@ def numba_spectral(args, kernel_start_event):
         evolution_operator = cuda.device_array(k_squared.shape, dtype=np.float32)
 
         bpg_3d = nu.calculate_bpg(k_squared.shape, TPB_3D)
-        compute_evolution_operator[bpg_3d, TPB_3D](k_squared, evolution_operator, ALPHA, DT)
+        compute_evolution_operator[bpg_3d, TPB_3D](k_squared, evolution_operator, ALPHA, DT*num_steps)
 
         u_hat_flat = u_hat.ravel()
         evolution_flat = evolution_operator.ravel()
 
         bpg = nu.calculate_bpg(u_hat_flat.size, TPB)
-        for _ in range(num_steps):
-            evolve_kernel[bpg, TPB](u_hat_flat, evolution_flat)
+        evolve_kernel[bpg, TPB](u_hat_flat, evolution_flat)
 
         return idctn(u_hat).real
 
