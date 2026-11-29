@@ -1,9 +1,14 @@
+"""
+This module is explicitly defined for single-point precision float32.
+It defines functions to mimic NumPy's syntax.
+"""
+
 from numba import cuda, float32
 from numba.cuda.cudadrv.devicearray import DeviceNDArray
+from scipy.sparse import dia_matrix
+from numba_methods import TPB, TPB_3D
 import numpy as np
 import math
-
-"""This module is explicitly defined for single-point precision float32."""
 
 def calculate_bpg(
     shape: int | tuple[int, ...],
@@ -17,7 +22,7 @@ def calculate_bpg(
 
     return tuple(math.ceil(s / t) for s, t in zip(shape, tpb))
 
-def arange(stop, tpb: int):
+def arange(stop):
     @cuda.jit
     def arange_kernel(stop, out):
         i = cuda.grid(1) # type: ignore
@@ -26,12 +31,12 @@ def arange(stop, tpb: int):
 
     
     d_out = cuda.device_array(stop, dtype=np.float32)
-    bpg = calculate_bpg(stop, tpb)
-    arange_kernel[bpg, tpb](stop, d_out)
+    bpg = calculate_bpg(stop, TPB)
+    arange_kernel[bpg, TPB](stop, d_out)
 
     return d_out
 
-def axpy(a, x, y, tpb: int):
+def axpy(a, x, y):
     @cuda.jit
     def axpy_kernel(a, x, y, out):
         i = cuda.grid(1) # type: ignore
@@ -40,12 +45,12 @@ def axpy(a, x, y, tpb: int):
 
 
     d_out = cuda.device_array(y.size, dtype=np.float32)
-    bpg = calculate_bpg(y.shape, tpb)
-    axpy_kernel[bpg, tpb](a, x, y, d_out)
+    bpg = calculate_bpg(y.shape, TPB)
+    axpy_kernel[bpg, TPB](a, x, y, d_out)
 
     return d_out
 
-def compute_k_squared(KX, KY, KZ, dx, tpb):
+def compute_k_squared(KX, KY, KZ, dx):
     @cuda.jit
     def compute_k_squared_kernel(KX, KY, KZ, dx, out):
         i, j, k = cuda.grid(3) # type: ignore
@@ -59,8 +64,8 @@ def compute_k_squared(KX, KY, KZ, dx, tpb):
 
     
     d_out = cuda.device_array(KX.shape, dtype=np.float32)
-    bpg = calculate_bpg(KX.shape, tpb)
-    compute_k_squared_kernel[bpg, tpb](KX, KY, KZ, dx, d_out)
+    bpg = calculate_bpg(KX.shape, TPB_3D)
+    compute_k_squared_kernel[bpg, TPB_3D](KX, KY, KZ, dx, d_out)
 
     return d_out
 
@@ -115,7 +120,7 @@ def dot(A, B, tpb: int):
     out = d_out.copy_to_host()
     return out.sum() #* CUDA: for (int b = 0; b < NBLK; ++b) result += h_partial[b];
 
-def fused_arange_scaled(N, scale, tpb: int):
+def fused_arange_scaled(N, scale):
     """Fused function which mimics `np.arange(N) * scale` on the GPU."""
     @cuda.jit
     def fused_arange_scaled_kernel(N, scale, out):
@@ -125,12 +130,12 @@ def fused_arange_scaled(N, scale, tpb: int):
     
     
     d_out = cuda.device_array(N, dtype=np.float32)
-    bpg = calculate_bpg(N, tpb)
-    fused_arange_scaled_kernel[bpg, tpb](N, scale, d_out)
+    bpg = calculate_bpg(N, TPB)
+    fused_arange_scaled_kernel[bpg, TPB](N, scale, d_out)
     
     return d_out
 
-def init_gaussian(X, Y, Z, A, x0, sigma_initial, tpb):
+def init_gaussian(X, Y, Z, A, x0, sigma_initial):
     """Defines the Gaussian initial condition u0. Assumes x0 = y0 = z0"""
     @cuda.jit
     def init_gaussian_kernel(X, Y, Z, u0, A, x0, sigma_initial):
@@ -144,12 +149,12 @@ def init_gaussian(X, Y, Z, A, x0, sigma_initial, tpb):
     
     
     u0 = cuda.device_array(X.shape, dtype=np.float32)
-    bpg = calculate_bpg(X.shape, tpb)
-    init_gaussian_kernel[bpg, tpb](X, Y, Z, u0, A, x0, sigma_initial)
+    bpg = calculate_bpg(X.shape, TPB_3D)
+    init_gaussian_kernel[bpg, TPB_3D](X, Y, Z, u0, A, x0, sigma_initial)
 
     return u0
 
-def linspace(start, stop, num, tpb: int):
+def linspace(start, stop, num):
     @cuda.jit
     def linspace_kernel(start, stop, num, out):
         """ nesto ovako
@@ -165,12 +170,12 @@ def linspace(start, stop, num, tpb: int):
     
     
     d_out = cuda.device_array(num, dtype=np.float32)
-    bpg = calculate_bpg(num, tpb)
-    linspace_kernel[bpg, tpb](start, stop, num, d_out)
+    bpg = calculate_bpg(num, TPB)
+    linspace_kernel[bpg, TPB](start, stop, num, d_out)
     
     return d_out
 
-def meshgrid_3d(x, y, z, tpb: tuple[int, int, int]):
+def meshgrid_3d(x, y, z):
     @cuda.jit
     def meshgrid_3d_kernel(x, y, z, X, Y, Z):
         i, j, k = cuda.grid(3) # type: ignore
@@ -180,20 +185,17 @@ def meshgrid_3d(x, y, z, tpb: tuple[int, int, int]):
             Z[i, j, k] = z[k]
     
     
-    if len(tpb) != 3 or any(t <= 0 for t in tpb):
-        raise ValueError("tpb must contain 3 positive integers")
-
     output_shape = (x.size, y.size, z.size)
     X_out = cuda.device_array(output_shape, dtype=np.float32)
     Y_out = cuda.device_array(output_shape, dtype=np.float32)
     Z_out = cuda.device_array(output_shape, dtype=np.float32)
 
-    bpg = calculate_bpg(output_shape, tpb)
-    meshgrid_3d_kernel[bpg, tpb](x, y, z, X_out, Y_out, Z_out)
+    bpg = calculate_bpg(output_shape, TPB_3D)
+    meshgrid_3d_kernel[bpg, TPB_3D](x, y, z, X_out, Y_out, Z_out)
 
     return X_out, Y_out, Z_out
 
-def spmv(A, x, tpb: int):
+def spmv(A: dia_matrix, x):
     @cuda.jit
     def spmv_csr(indptr, indices, data, x, y):
         i = cuda.grid(1) # type: ignore
@@ -206,8 +208,8 @@ def spmv(A, x, tpb: int):
     
     
     d_out = cuda.device_array(A.shape[0], dtype=np.float32)
-    bpg = calculate_bpg(A.shape, tpb)
-    spmv_csr[bpg, tpb](A.indptr, A.indices, A.data, x, d_out)
+    bpg = calculate_bpg(A.shape, TPB)
+    spmv_csr[bpg, TPB](A.indptr, A.indices, A.data, x, d_out)
 
     return d_out
 

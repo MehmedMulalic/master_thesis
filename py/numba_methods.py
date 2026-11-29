@@ -60,13 +60,13 @@ def _init_heat_equation(args, stability=True) -> tuple[DeviceNDArray, float, int
     if (r > 1/6) and stability:
         raise StabilityException(f"Unstable simulation; must be below 0.167. Current r: {r}")
 
-    x = nu.linspace(0.0, Lx, nx, TPB)
-    y = nu.linspace(0.0, Ly, ny, TPB)
-    z = nu.linspace(0.0, Lz, nz, TPB)
-    X, Y, Z = nu.meshgrid_3d(x, y, z, TPB_3D)
+    x = nu.linspace(0.0, Lx, nx)
+    y = nu.linspace(0.0, Ly, ny)
+    z = nu.linspace(0.0, Lz, nz)
+    X, Y, Z = nu.meshgrid_3d(x, y, z)
 
     # Initial condition (Gaussian bump)
-    u0 = nu.init_gaussian(X, Y, Z, A, x0, sigma_initial, TPB_3D)
+    u0 = nu.init_gaussian(X, Y, Z, A, x0, sigma_initial)
 
     return u0, dx, num_steps
 
@@ -344,13 +344,13 @@ def numba_spectral(args, kernel_start_event):
         N = args.grid_size
 
         # Frequency grid
-        kx = nu.fused_arange_scaled(N, PI / N, TPB)
-        ky = nu.fused_arange_scaled(N, PI / N, TPB)
-        kz = nu.fused_arange_scaled(N, PI / N, TPB)
-        KX, KY, KZ = nu.meshgrid_3d(kx, ky, kz, TPB_3D)
+        kx = nu.fused_arange_scaled(N, PI / N)
+        ky = nu.fused_arange_scaled(N, PI / N)
+        kz = nu.fused_arange_scaled(N, PI / N)
+        KX, KY, KZ = nu.meshgrid_3d(kx, ky, kz)
         
         # Eigenvalues for Neumann BC
-        k_squared = nu.compute_k_squared(KX, KY, KZ, dx, TPB_3D)
+        k_squared = nu.compute_k_squared(KX, KY, KZ, dx)
         bpg_3d = nu.calculate_bpg(k_squared.shape, TPB_3D)
 
     # Kernel
