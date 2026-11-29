@@ -450,7 +450,7 @@ def cupy_stencil(args, kernel_start_event):
     # Kernel
     with nvtx.annotate("CuPy-Stencil: Warm-Up Kernel"):
         cp.cuda.Stream.null.synchronize()
-        _ = kernel(u0, kernel_array, 1, ALPHA, DT)
+        _ = kernel(u0.copy(), kernel_array, 1, ALPHA, DT)
         cp.cuda.Stream.null.synchronize()
 
     start = cp.cuda.Event()
