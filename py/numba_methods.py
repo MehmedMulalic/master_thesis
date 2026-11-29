@@ -305,7 +305,8 @@ def numba_spectral(args, kernel_start_event):
 
     from cupyx.scipy.fft import dctn, idctn
 
-    print(f"\nGrid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
+    print("")
+    print(f"Grid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]\n")
 
     @cuda.jit
     def compute_evolution_operator(k_squared, evolution_operator, alpha, t):
@@ -418,7 +419,8 @@ def numba_stencil(args, kernel_start_event):
     Uses the 'reflect' mode as per defined Neumann boundary condition.
     """
 
-    print(f"\nGrid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
+    print("")
+    print(f"Grid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]\n")
 
     @cuda.jit
     def kernel(u, u_step, N, dx, alpha, dt):

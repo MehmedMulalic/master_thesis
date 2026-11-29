@@ -68,9 +68,9 @@ def cupy_monte_carlo(args, kernel_start_event):
     4. MC estimator
     """
 
-    print()
+    print("")
     print(f"Problem size N  :    {args.N:>10,}")
-    print(f"Dimension d     :    {args.d:>10,}")
+    print(f"Dimension d     :    {args.d:>10,}\n")
 
     #TODO: Change to Philox RNG
     def kernel(seed=None):
@@ -126,9 +126,9 @@ def cupy_conjugate_gradient(args, kernel_start_event):
     from cupyx.scipy.sparse import diags as sparse_diags
     from cupyx.scipy.sparse.linalg import cg
 
-    print()
+    print("")
     print(f"Problem size N           :    {args.N:>10,}")
-    print(f"Maximum iteration count  :    {args.maxiter:>10,}")
+    print(f"Maximum iteration count  :    {args.maxiter:>10,}\n")
 
     with nvtx.annotate("CuPy-CG: Value Init"):
         # Laplacian representation with spacing h
@@ -187,9 +187,9 @@ def cupy_dcs(args, kernel_start_event):
     2. Calculate U = k_e * (∑_i q_i / r_i)
     """
 
-    print()
+    print("")
     print(f"Grid size            :    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
-    print(f"Number of particles  :    {args.particle_count:,}")
+    print(f"Number of particles  :    {args.particle_count:,}\n")
 
     def kernel(atoms, chunk=1 << 16, k_e=K_E):
         nx = ny = nz = args.grid_size
@@ -269,7 +269,8 @@ def cupy_spectral(args, kernel_start_event):
 
     from cupyx.scipy.fft import dctn, idctn
 
-    print(f"\nGrid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
+    print("")
+    print(f"Grid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]\n")
 
     def kernel(u0, k_squared, num_steps, alpha, dt):
         u_hat = dctn(u0)
@@ -335,9 +336,9 @@ def cupy_spmv(args, kernel_start_event):
 
     from cupyx.scipy.sparse import diags, identity, kron
 
-    print()
+    print("")
     print(f"Grid size             :    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
-    print(f"Number of iterations  :    {args.iterations:,}")
+    print(f"Number of iterations  :    {args.iterations:,}\n")
 
     def init_sparse_laplacian_array(n, dx):
         lower  = cp.ones(n-1, dtype=TYPE_ALIAS)
@@ -413,7 +414,8 @@ def cupy_stencil(args, kernel_start_event):
 
     from cupyx.scipy.ndimage import convolve
 
-    print(f"\nGrid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
+    print("")
+    print(f"Grid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]\n")
 
     def init_laplacian_array(dx):
         kernel_array = cp.zeros((3, 3, 3), dtype=TYPE_ALIAS)

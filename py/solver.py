@@ -1,6 +1,5 @@
 from argparse import ArgumentParser
 from queue import Empty
-from datetime import datetime
 from pathlib import Path
 import multiprocessing as mp
 import pynvml
@@ -73,15 +72,15 @@ def parse_args():
     parser.add_argument(
         "--N",
         type=int,
-        default=50_000,
-        help="Problem size N for the Monte Carlo integration. Default is 100.",
+        default=100_000,
+        help="Problem size N for the Monte Carlo integration. Default is 100.", #TODO this needs to change
     )
 
     parser.add_argument(
         "--d",
         type=int,
         default=50,
-        help="Dimension d for the Monte Carlo integration. Default is 10.",
+        help="Dimension d for the Monte Carlo integration. Default is 50.",
     )
 
     parser.add_argument(
@@ -98,7 +97,7 @@ def parse_args():
         type=int,
         default=5_000,
         help="Maximum number of iterations for the Conjugate Gradient. " \
-            "Default is 1000.",
+            "Default is 5,000.",
     )
 
     parser.add_argument(
@@ -113,7 +112,7 @@ def parse_args():
         "--particle-count",
         type=int,
         default=5_000,
-        help="Amount of particles for the DCS. Default is 100."
+        help="Amount of particles for the DCS. Default is 5,000."
     )
 
     # Heat Equation
@@ -222,14 +221,14 @@ def workload(queue, args, kernel_start_event):
         }
     else:
         from numba_methods import (
-            # numba_monte_carlo, numba_conjugate_gradient, numba_dcs,
+            numba_monte_carlo, numba_conjugate_gradient, numba_dcs,
             numba_spectral, numba_spmv, numba_stencil
         )
 
         workload_map = {
-            # "mc"        : numba_monte_carlo,
-            # "cg"        : numba_conjugate_gradient,
-            # "dcs"       : numba_dcs,
+            "mc"        : numba_monte_carlo,
+            "cg"        : numba_conjugate_gradient,
+            "dcs"       : numba_dcs,
             "spectral"  : numba_spectral,
             "spmv"      : numba_spmv,
             "stencil"   : numba_stencil,
