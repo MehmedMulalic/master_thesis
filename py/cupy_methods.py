@@ -22,7 +22,12 @@ ALPHA = 1.6563e-4           # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 DT = 0.0003                 # Time step (s)
 
 def _init_heat_equation(args, stability=True):
-    """Defines inital values for numerical methods which solve the heat equation."""
+    """
+    Defines inital values for numerical methods which solve the heat equation.
+    Assumes x0 = y0 = z0.
+
+    Returns the initial condition u0 stored on the device, spacing Δx, and the number of steps.
+    """
     A = 100.0                       # Peak temperature (°C)
     sigma_initial = 0.2             # Initial width (m)
 

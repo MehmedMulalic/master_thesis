@@ -28,12 +28,12 @@ SIZEOF_TYPE = {
     np.float64: 8
 }[TYPE_ALIAS]
 
-K_E    = 8.987551786214e9      # https://en.wikipedia.org/wiki/Coulomb%27s_law
-ALPHA  = 1.6563e-4           # Thermal diffusivity of pure silver (99.9%) (m^2/s)
-DT     = 0.0003                 # Time step (s)
+K_E    = 8.987551786214e9   # https://en.wikipedia.org/wiki/Coulomb%27s_law
+ALPHA  = 1.6563e-4          # Thermal diffusivity of pure silver (99.9%) (m^2/s)
+DT     = 0.0003             # Time step (s)
 PI     = 3.1415927
-TPB    = 512
-TPB_3D = (8, 8, 8)
+TPB    = 256
+TPB_3D = (4, 8, 8)
 
 def _init_heat_equation(args, stability=True) -> tuple[DeviceNDArray, float, int]:
     """
@@ -50,8 +50,10 @@ def _init_heat_equation(args, stability=True) -> tuple[DeviceNDArray, float, int
     nx = ny = nz = args.grid_size
 
     dx = Lx / (nx - 1)              # x spacing (we assume dx=dy=dz in this case)
-    t_final = 60                    # Final time step (s)
-    num_steps = round(t_final / DT)
+    t = round(60 * args.t_final)    # Final time step (s)
+    num_steps = round(t / DT)
+
+    print(f"Simulation duration : {t} seconds\n")
 
     # Stability
     r = ALPHA * DT / dx**2
