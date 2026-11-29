@@ -56,27 +56,6 @@ def _init_heat_equation(args, stability=True):
 
     return u0, dx, num_steps
 
-def _init_laplacian_array(dx):
-    kernel_array = cp.zeros((3, 3, 3), dtype=TYPE_ALIAS)
-
-    # Above, below (z-axis)
-    kernel_array[0, 1, 1] = 1.0
-    kernel_array[2, 1, 1] = 1.0
-
-    # Up, down (y-axis)
-    kernel_array[1, 0, 1] = 1.0
-    kernel_array[1, 2, 1] = 1.0
-
-    # Left, right (x-axis)
-    kernel_array[1, 1, 0] = 1.0
-    kernel_array[1, 1, 2] = 1.0
-
-    # Center
-    kernel_array[1, 1, 1] = -6.0
-    kernel_array /= dx**2
-
-    return kernel_array
-
 #TODO: This is too simple, needs to be changed. Maybe random walkers?
 def cupy_monte_carlo(args, kernel_start_event):
     """
@@ -425,15 +404,37 @@ def cupy_stencil(args, kernel_start_event):
     Explicit 7-point stencil for the 3D heat equation.
     Assumes equal spacing in all three dimensions (dx=dy=dz). Will not work for unequal spacing.
 
-    Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
+    This implementation utilizes CuPy's whole-array operations, meaning that the stencil is
+    calculated by convolving the heat matrix with the laplacian kernel.
 
-    The stencil is calculated by convolving the laplacian kernel.
+    Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
     Uses the 'reflect' mode as per defined Neumann boundary condition.
     """
 
     from cupyx.scipy.ndimage import convolve
 
     print(f"\nGrid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
+
+    def init_laplacian_array(dx):
+        kernel_array = cp.zeros((3, 3, 3), dtype=TYPE_ALIAS)
+
+        # Above, below (z-axis)
+        kernel_array[0, 1, 1] = 1.0
+        kernel_array[2, 1, 1] = 1.0
+
+        # Up, down (y-axis)
+        kernel_array[1, 0, 1] = 1.0
+        kernel_array[1, 2, 1] = 1.0
+
+        # Left, right (x-axis)
+        kernel_array[1, 1, 0] = 1.0
+        kernel_array[1, 1, 2] = 1.0
+
+        # Center
+        kernel_array[1, 1, 1] = -6.0
+        kernel_array /= dx**2
+
+        return kernel_array
 
     def kernel(u, kernel_array, num_steps, alpha, dt):
         for _ in range(num_steps):
@@ -444,7 +445,7 @@ def cupy_stencil(args, kernel_start_event):
 
     with nvtx.annotate("CuPy-Stencil: Value Init"):
         u0, dx, num_steps = _init_heat_equation(args)
-        kernel_array = _init_laplacian_array(dx)
+        kernel_array = init_laplacian_array(dx)
 
     # Kernel
     with nvtx.annotate("CuPy-Stencil: Warm-Up Kernel"):

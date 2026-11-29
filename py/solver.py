@@ -222,14 +222,14 @@ def workload(queue, args, kernel_start_event):
         }
     else:
         from numba_methods import (
-            numba_monte_carlo, numba_conjugate_gradient, numba_dcs,
+            # numba_monte_carlo, numba_conjugate_gradient, numba_dcs,
             numba_spectral, numba_spmv, numba_stencil
         )
 
         workload_map = {
-            "mc"        : numba_monte_carlo,
-            "cg"        : numba_conjugate_gradient,
-            "dcs"       : numba_dcs,
+            # "mc"        : numba_monte_carlo,
+            # "cg"        : numba_conjugate_gradient,
+            # "dcs"       : numba_dcs,
             "spectral"  : numba_spectral,
             "spmv"      : numba_spmv,
             "stencil"   : numba_stencil,
@@ -330,7 +330,6 @@ if __name__ == "__main__":
     ready_event.wait()
     workload_process.start()
 
-    logging.info(f"Timestamp       : {datetime.now()}")
     logging.info(f"Exec Arguments  : {sys.argv}")
     logging.info(f"Workload PID    : {workload_process.pid}")
     logging.info(f"Parent PID      : {mp.current_process().pid}")

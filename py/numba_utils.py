@@ -126,16 +126,13 @@ def meshgrid_3d(x, y, z, tpb: tuple[int, int, int]):
     
     if len(tpb) != 3 or any(t <= 0 for t in tpb):
         raise ValueError("tpb must contain 3 positive integers")
-        
-    X_out = cuda.device_array((x.size, y.size, z.size), dtype=np.float32)
-    Y_out = cuda.device_array((x.size, y.size, z.size), dtype=np.float32)
-    Z_out = cuda.device_array((x.size, y.size, z.size), dtype=np.float32)
 
-    bpg = (
-        (x.size + tpb[0] - 1) // tpb[0],
-        (y.size + tpb[1] - 1) // tpb[1],
-        (z.size + tpb[2] - 1) // tpb[2]
-    )
+    output_shape = (x.size, y.size, z.size)
+    X_out = cuda.device_array(output_shape, dtype=np.float32)
+    Y_out = cuda.device_array(output_shape, dtype=np.float32)
+    Z_out = cuda.device_array(output_shape, dtype=np.float32)
+
+    bpg = calculate_bpg(output_shape, tpb)
     meshgrid_3d_kernel[bpg, tpb](x, y, z, X_out, Y_out, Z_out)
 
     return X_out, Y_out, Z_out
