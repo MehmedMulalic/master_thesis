@@ -8,7 +8,6 @@ import logging
 import sys
 import traceback
 import time
-from exceptions import StabilityException, ConvergenceException
 
 #!ISSUE: validation obfuscates results; samples are procuring during validation.
 #! This means that there are empty values at the end of the stopwatch.
@@ -265,13 +264,13 @@ def workload(queue, args, kernel_start_event):
             "runtime_ms": runtime,
             "result": result
         })
-    except Exception as e: #! Treba dodati u __main__ zaseban check ako se desi neki error
-        print(f"An unknown error occured: {e}")
+    except Exception as e:
+        logging.error(f"An error occured: {e}")
         traceback.print_exc()
         
         queue.put({
             "type": "error",
-            "message": "An unknown error occured"
+            "message": "An error occured"
         })
 
 def print_workload_(message):

@@ -49,7 +49,7 @@ def _init_heat_equation(args, stability=True):
     t = round(60 * args.t_final)    # Final time step (s)
     num_steps = round(t / DT)
 
-    print(f"Simulation duration: {t} seconds")
+    print(f"Simulation duration : {t} seconds\n")
 
     # Stability
     r = ALPHA * DT / dx**2          # Holds only if equal spacing dx=dy=dz
@@ -105,7 +105,7 @@ def cupy_monte_carlo(args, kernel_start_event):
 
     # _check_memory_usage(args.N*args.d)
 
-    #! This uses device RNG
+    #TODO: Change to Philox RNG
     def kernel(seed=None):
         if seed is None:
             cp.random.seed()
@@ -260,10 +260,7 @@ def cupy_dcs(args, kernel_start_event):
 
     rng = np.random.default_rng(42)
 
-    #? This might cause host errors (not enough RAM)
-    #* Since this is host, it uses numpy float32 instead of cupy float32
-    #TODO This annotation needs fixing:
-    #! change RNG to Philox, use device RNG
+    #TODO: Change to Philox RNG
     with nvtx.annotate("CuPy-DCS: Value Init"):
         atoms = np.empty((args.particle_count, 4), dtype=np.float32)
         atoms[:, :3] = rng.integers(0, args.grid_size, size=(args.particle_count, 3), endpoint=True, dtype=INTEGER_TYPE)
