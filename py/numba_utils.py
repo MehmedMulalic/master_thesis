@@ -6,9 +6,100 @@ It defines functions to mimic NumPy's syntax.
 from numba import cuda, float32
 from numba.cuda.cudadrv.devicearray import DeviceNDArray
 from scipy.sparse import dia_matrix
-from numba_methods import TPB, TPB_3D
+from numba_config import *
 import numpy as np
 import math
+
+@cuda.jit
+def arange_kernel(stop, out):
+    i = cuda.grid(1) # type: ignore
+    if i < stop:
+        out[i] = i
+
+@cuda.jit
+def axpy_kernel(a, x, y, out):
+    i = cuda.grid(1) # type: ignore
+    if i < out.size:
+        out[i] = a * x[i] + y[i]
+
+@cuda.jit
+def compute_k_squared_kernel(KX, KY, KZ, dx, out):
+    i, j, k = cuda.grid(3) # type: ignore
+
+    if i < out.shape[0] and j < out.shape[1] and k < out.shape[2]:
+        out[i, j, k] = (
+            float32(2.0) * (math.cos(KX[i, j, k]) - float32(1.0)) / (dx**2) +
+            float32(2.0) * (math.cos(KY[i, j, k]) - float32(1.0)) / (dx**2) +
+            float32(2.0) * (math.cos(KZ[i, j, k]) - float32(1.0)) / (dx**2)
+        )
+
+@cuda.jit
+def dot_kernel(x, y, out):
+    sh     = cuda.shared.array(TPB, float32)
+    tid    = cuda.threadIdx.x
+    i      = cuda.grid(1) # type: ignore
+    stride = cuda.gridsize(1)
+
+    # Element wise multiplication
+    acc = float32(0.0)
+    while i < x.size:
+        acc += x[i] * y[i]
+        i += stride
+    sh[tid] = acc
+    cuda.syncthreads()
+
+    # Sum reduction (tree-based approach)
+    s = cuda.blockDim.x // 2
+    while s > 0:
+        if tid < s:
+            sh[tid] += sh[tid + s]
+        cuda.syncthreads()
+        s //= 2
+
+    if tid == 0:
+        cuda.atomic.add(out, 0, sh[0])
+
+@cuda.jit
+def fused_arange_scaled_kernel(N, scale, out):
+    i = cuda.grid(1) # type: ignore
+    if i < N:
+        out[i] = i * scale   
+
+@cuda.jit
+def init_gaussian_kernel(X, Y, Z, u0, A, x0, sigma_initial):
+    i, j, k = cuda.grid(3) # type: ignore
+    if i < X.shape[0] and j < X.shape[1] and k < X.shape[2]:
+        dx = X[i, j, k] - x0
+        dy = Y[i, j, k] - x0
+        dz = Z[i, j, k] - x0
+
+        u0[i, j, k] = A * math.exp( -(dx**2 + dy**2 + dz**2) / (float32(2.0) * sigma_initial**2))    
+
+@cuda.jit
+def linspace_kernel(start, stop, num, out):
+    i = cuda.grid(1) # type: ignore
+    if i < num:
+        delta = (stop - start) / (num-1)
+        out[i] = start + (delta*i)
+
+@cuda.jit
+def meshgrid_3d_kernel(x, y, z, X, Y, Z):
+    i, j, k = cuda.grid(3) # type: ignore
+    if i < x.size and j < y.size and k < z.size:
+        X[i, j, k] = x[i]
+        Y[i, j, k] = y[j]
+        Z[i, j, k] = z[k]
+
+@cuda.jit
+def spmv_csr(indptr, indices, data, x, y):
+    i = cuda.grid(1) # type: ignore
+    if i < y.size:
+        acc = 0.0
+        for j in range(indptr[i], indptr[i + 1]):
+            acc += data[j] * x[indices[j]]
+
+        y[i] = acc
+
 
 def calculate_bpg(
     shape: int | tuple[int, ...],
@@ -23,13 +114,6 @@ def calculate_bpg(
     return tuple(math.ceil(s / t) for s, t in zip(shape, tpb))
 
 def arange(stop):
-    @cuda.jit
-    def arange_kernel(stop, out):
-        i = cuda.grid(1) # type: ignore
-        if i < stop:
-            out[i] = i
-
-    
     d_out = cuda.device_array(stop, dtype=np.float32)
     bpg = calculate_bpg(stop, TPB)
     arange_kernel[bpg, TPB](stop, d_out)
@@ -37,13 +121,6 @@ def arange(stop):
     return d_out
 
 def axpy(a, x, y):
-    @cuda.jit
-    def axpy_kernel(a, x, y, out):
-        i = cuda.grid(1) # type: ignore
-        if i < out.size:
-            out[i] = a * x[i] + y[i]
-
-
     d_out = cuda.device_array(y.size, dtype=np.float32)
     bpg = calculate_bpg(y.shape, TPB)
     axpy_kernel[bpg, TPB](a, x, y, d_out)
@@ -51,18 +128,6 @@ def axpy(a, x, y):
     return d_out
 
 def compute_k_squared(KX, KY, KZ, dx):
-    @cuda.jit
-    def compute_k_squared_kernel(KX, KY, KZ, dx, out):
-        i, j, k = cuda.grid(3) # type: ignore
-
-        if i < out.shape[0] and j < out.shape[1] and k < out.shape[2]:
-            out[i, j, k] = (
-                float32(2.0) * (math.cos(KX[i, j, k]) - float32(1.0)) / (dx**2) +
-                float32(2.0) * (math.cos(KY[i, j, k]) - float32(1.0)) / (dx**2) +
-                float32(2.0) * (math.cos(KZ[i, j, k]) - float32(1.0)) / (dx**2)
-            )    
-
-    
     d_out = cuda.device_array(KX.shape, dtype=np.float32)
     bpg = calculate_bpg(KX.shape, TPB_3D)
     compute_k_squared_kernel[bpg, TPB_3D](KX, KY, KZ, dx, d_out)
@@ -122,12 +187,6 @@ def dot(A, B, tpb: int):
 
 def fused_arange_scaled(N, scale):
     """Fused function which mimics `np.arange(N) * scale` on the GPU."""
-    @cuda.jit
-    def fused_arange_scaled_kernel(N, scale, out):
-        i = cuda.grid(1) # type: ignore
-        if i < N:
-            out[i] = i * scale    
-    
     
     d_out = cuda.device_array(N, dtype=np.float32)
     bpg = calculate_bpg(N, TPB)
@@ -137,16 +196,6 @@ def fused_arange_scaled(N, scale):
 
 def init_gaussian(X, Y, Z, A, x0, sigma_initial):
     """Defines the Gaussian initial condition u0. Assumes x0 = y0 = z0"""
-    @cuda.jit
-    def init_gaussian_kernel(X, Y, Z, u0, A, x0, sigma_initial):
-        i, j, k = cuda.grid(3) # type: ignore
-        if i < X.shape[0] and j < X.shape[1] and k < X.shape[2]:
-            dx = X[i, j, k] - x0
-            dy = Y[i, j, k] - x0
-            dz = Z[i, j, k] - x0
-
-            u0[i, j, k] = A * math.exp( -(dx**2 + dy**2 + dz**2) / (float32(2.0) * sigma_initial**2))    
-    
     
     u0 = cuda.device_array(X.shape, dtype=np.float32)
     bpg = calculate_bpg(X.shape, TPB_3D)
@@ -155,20 +204,13 @@ def init_gaussian(X, Y, Z, A, x0, sigma_initial):
     return u0
 
 def linspace(start, stop, num):
-    @cuda.jit
-    def linspace_kernel(start, stop, num, out):
-        """ nesto ovako
-        Pure Numba essentially creates kernels to replace CuPy, meaning that for simple constructs
-        like linspace or arrange, Numba has to define kernels to replace CuPy.
-        The most optimal scenario here is to use both Numba and CuPy to allow lower-level management
-        alongside simplified functions for defining device-side data.
-        """
-        i = cuda.grid(1) # type: ignore
-        if i < num:
-            delta = (stop - start) / (num-1)
-            out[i] = start + (delta*i)
-    
-    
+    """ nesto ovako
+    Pure Numba essentially creates kernels to replace CuPy, meaning that for simple constructs
+    like linspace or arrange, Numba has to define kernels to replace CuPy.
+    The most optimal scenario here is to use both Numba and CuPy to allow lower-level management
+    alongside simplified functions for defining device-side data.
+    """
+
     d_out = cuda.device_array(num, dtype=np.float32)
     bpg = calculate_bpg(num, TPB)
     linspace_kernel[bpg, TPB](start, stop, num, d_out)
@@ -176,15 +218,6 @@ def linspace(start, stop, num):
     return d_out
 
 def meshgrid_3d(x, y, z):
-    @cuda.jit
-    def meshgrid_3d_kernel(x, y, z, X, Y, Z):
-        i, j, k = cuda.grid(3) # type: ignore
-        if i < x.size and j < y.size and k < z.size:
-            X[i, j, k] = x[i]
-            Y[i, j, k] = y[j]
-            Z[i, j, k] = z[k]
-    
-    
     output_shape = (x.size, y.size, z.size)
     X_out = cuda.device_array(output_shape, dtype=np.float32)
     Y_out = cuda.device_array(output_shape, dtype=np.float32)
@@ -196,17 +229,6 @@ def meshgrid_3d(x, y, z):
     return X_out, Y_out, Z_out
 
 def spmv(A: dia_matrix, x):
-    @cuda.jit
-    def spmv_csr(indptr, indices, data, x, y):
-        i = cuda.grid(1) # type: ignore
-        if i < y.size:
-            acc = 0.0
-            for j in range(indptr[i], indptr[i + 1]):
-                acc += data[j] * x[indices[j]]
-
-            y[i] = acc
-    
-    
     d_out = cuda.device_array(A.shape[0], dtype=np.float32)
     bpg = calculate_bpg(A.shape, TPB)
     spmv_csr[bpg, TPB](A.indptr, A.indices, A.data, x, d_out)
