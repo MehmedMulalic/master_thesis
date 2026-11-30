@@ -9,6 +9,7 @@ warnings.simplefilter("ignore", category=NumbaPerformanceWarning)
 from numba import cuda, float32
 from numba.cuda.cudadrv.devicearray import DeviceNDArray
 from exceptions import StabilityException, ConvergenceException
+from numba_config import *
 import numpy as np
 import cupy as cp
 import math
@@ -16,6 +17,7 @@ import nvtx
 import numba_utils as nu
 
 TYPE_ALIAS = np.float32
+CG_TYPE_ALIAS = np.float64
 
 INTEGER_TYPE = {
     np.float16: np.int16,
@@ -31,9 +33,6 @@ SIZEOF_TYPE = {
 K_E    = 8.987551786214e9   # https://en.wikipedia.org/wiki/Coulomb%27s_law
 ALPHA  = 1.6563e-4          # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 DT     = 0.0003             # Time step (s)
-PI     = 3.1415927
-TPB    = 256
-TPB_3D = (4, 8, 8)
 
 def _init_heat_equation(args, stability=True) -> tuple[DeviceNDArray, float, int]:
     """
@@ -128,107 +127,79 @@ def numba_monte_carlo(args, kernel_start_event):
 
     return elapsed, I_estimate
 
-"""
-# CUSTOM CG IMPLEMENTATION FOR TESTING
-def custom_cg(A, b, rtol=1e-5, atol=0., maxiter=200):
-    N = A.shape[0] # int
-    x = np.zeros_like(b) # vector
-    r = b - (A@x) # vector
-    p = np.copy(r)
-
-    r_old = r.T@r #2 reduction
-    
-    for iteration in range(maxiter):
-        if np.linalg.norm(r) <= max(rtol * np.linalg.norm(b), atol):
-            return x
-
-        Ap = A@p #1 parallel
-        alpha = r_old / (p.T @ Ap) #3 sequential
-
-        x = x + (alpha * p) #4 parallel
-        r = r - (alpha * Ap) #5 parallel
-        
-        r_new = (r.T@r) #6 reduction
-
-        beta = r_new / r_old #7 sequential
-        p = r + (beta*p) #8 parallel
-
-        r_old = r_new #(9) pointer switch
-
-    return x
-"""
-
 def numba_conjugate_gradient(args, kernel_start_event):
     """
     Implementation which uses Conjugate Gradient to solve -d^2u/dx^2 = sin(pi * x) with
-    Dirichlet boundary conditions, u(0) = u(1) = 1, whose exact solution is known to be u = sin(pi*x) / pi**2.
+    Dirichlet boundary conditions, u(0) = u(1) = 0, whose exact solution is known to be u = sin(pi*x) / pi**2.
 
-    The cg algorithm is done by the host but the computation is done by the GPU through
-    smaller mathematical kernels like axpy, spmv, and dot product.
+    The CG algorithm is queued by the host to be computed on the GPU through smaller mathematical kernels
+    such as axpy, spmv, and dot product. The host defines initial values and calculates the actual
+    CG algorithm but the internal computation (dot product, GEMM/GEMV) is done by the GPU.
     
-    Initial x is set to 0.
-
+    The algorithm utilizes SciPy's sparse matrices.
+    
+    Initial x is set exclusively to 0. Uses double precision float64 in order to achieve convergence tolerance.
     The algorithm is defined through the following steps:
     1. Build the sparse Laplacian matrix A
-    2. Define the right hand side b
-    3. Iterate until x converges
+    2. Calculate the right-hand-side vector b = sin(pi * x)
+    3. Apply CG to solve A*x = b until convergence
     """
 
     from scipy.sparse import diags as sparse_diags
 
-    print(f"\nProblem size N:             {args.N}")
-    print(f"Maximum iteration count:    {args.maxiter}")
+    print("")
+    print(f"Problem size N           :    {args.N:>10,}")
+    print(f"Maximum iteration count  :    {args.maxiter:>10,}")
+    print(f"Problem tolerance        :    {args.tol:>10f}\n")
 
-    def cg(A, b, rtol=1e-5, atol=0., maxiter=200):
-        """ x0 is always set to zero. """
-
-        #! Add error check for SPD ([nxn], xTAx),
-        #! check if others require error checking as well
-        b_sqared = dot(b.T, b)
-        N = A.shape[0]
+    def cg(A, b, rtol=1e-10, atol=0., maxiter=200):
+        b_squared = nu.dot(b, b, dtype=CG_TYPE_ALIAS)
         x = np.zeros_like(b)
 
-        r = b - (spmv(A, x))
+        r = b - (nu.spmv(A, x, dtype=CG_TYPE_ALIAS))
         p = np.copy(r)
 
-        r_old = dot(r.T, r)
+        r_old = nu.dot(r, r, dtype=CG_TYPE_ALIAS)
 
         for _ in range(maxiter):
-            if r_old <= max(rtol**2 * b_sqared, atol):
+            # |r| <= max(rtol * |b|, atol) === |r|^2 <= max(rtol^2 * |b|^2, atol)
+            if r_old <= max(rtol**2 * b_squared, atol):
                 return x
 
-            Ap = spmv_csr(A, p)
-            alpha = r_old / dot(p.T, Ap)
+            Ap = nu.spmv(A, p, dtype=CG_TYPE_ALIAS)
+            alpha = r_old / nu.dot(p, Ap, dtype=CG_TYPE_ALIAS)
 
-            x = axpy(alpha, p, x)
-            r = axpy(-alpha, Ap, r)
+            x = nu.axpy(alpha, p, x, dtype=CG_TYPE_ALIAS)
+            r = nu.axpy(-alpha, Ap, r, dtype=CG_TYPE_ALIAS)
 
-            r_new = dot(r.T, r)
+            r_new = nu.dot(r, r, dtype=CG_TYPE_ALIAS)
 
             beta = r_new / r_old
-            p = axpy(beta, p, r)
+            p = nu.axpy(beta, p, r, dtype=CG_TYPE_ALIAS)
 
             r_old = r_new
 
-        raise ConvergenceException("ERROR: Convergence to tolerance not achieved")
+        raise ConvergenceException(f"ERROR: Convergence to tolerance not achieved. Squared tolerance achieved: {r_old}")
+
 
     # Laplacian representation with spacing h
     # -d^2u/dx^2 = -u[i-1] + 2u[i] - u[i+1], thus off-diagonals are -1 and diagonals are 2
     h = 1.0 / (args.N + 1)
-    main_diag = 2.0 * np.ones(args.N)
-    off_diag = -1.0 * np.ones(args.N - 1)
+    main_diag = 2.0 * np.ones(args.N, dtype=CG_TYPE_ALIAS)
+    off_diag = -1.0 * np.ones(args.N - 1, dtype=CG_TYPE_ALIAS)
     
     # A = -d^2/dx^2; Au = -d^2u/dx^2
     A = sparse_diags([off_diag, main_diag, off_diag], offsets=[-1, 0, 1], format="csr")
-    A /= (h ** 2)
+    A /= (h**2)
 
     # Grid skips the 0 boundary values
     # Au = sin(pi * x); b = sin(pi * x); Au = b
-    grid = np.linspace(0, 1, args.N + 2)[1:-1]
+    grid = np.linspace(0.0, 1.0, args.N + 2, dtype=CG_TYPE_ALIAS)[1:-1]
     b = np.sin(np.pi * grid)
 
-    # Warm up
-    _ = cg(A, b, rtol=1e-10, maxiter=1)
+    # Kernel
+    with nvtx.annotate("CG: Warm-Up Kernel"):
+        _ = cg(A, b, rtol=args.tol, maxiter=1)
 
     start = cuda.event()
     end = cuda.event()
@@ -236,14 +207,21 @@ def numba_conjugate_gradient(args, kernel_start_event):
     kernel_start_event.set()
     start.record()
 
-    x = cg(A, b, rtol=1e-10, maxiter=args.maxiter)
+    with nvtx.annotate("CG: Main Kernel"):
+        u = cg(A, b, rtol=args.tol, maxiter=args.maxiter)
     
     end.record()
     end.synchronize()
 
-    elapsed = cuda.event_elapsed_time(start, end)
+    residual = np.linalg.norm(b - A@u) / np.linalg.norm(b)
+    if residual > 1e-4:
+        print("")
+        print(f"Warning: Residual is {residual}, consider increasing maxiter or using float64")
 
-    return elapsed, x.sum().item()
+    elapsed = cuda.event_elapsed_time(start, end)
+    sum_total = cp.sum(cp.asarray(u)).item()
+
+    return elapsed, sum_total
 
 def numba_dcs(args, kernel_start_event):
     """

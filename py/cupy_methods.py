@@ -118,7 +118,7 @@ def cupy_conjugate_gradient(args, kernel_start_event):
     Implementation which uses Conjugate Gradient to solve -d^2u/dx^2 = sin(pi * x) with
     Dirichlet boundary conditions, u(0) = u(1) = 0, whose exact solution is known to be u = sin(pi*x) / pi**2.
     
-    Initial x is set to 0.
+    Initial x is set exclusively to 0. Uses double precision float64 in order to achieve convergence tolerance.
     1. Build the sparse Laplacian matrix A
     2. Calculate the right-hand-side vector b = sin(pi * x)
     3. Apply CG to solve A*x = b until convergence
@@ -129,7 +129,8 @@ def cupy_conjugate_gradient(args, kernel_start_event):
 
     print("")
     print(f"Problem size N           :    {args.N:>10,}")
-    print(f"Maximum iteration count  :    {args.maxiter:>10,}\n")
+    print(f"Maximum iteration count  :    {args.maxiter:>10,}")
+    print(f"Problem tolerance        :    {args.tol:>10f}\n")
 
     with nvtx.annotate("CuPy-CG: Value Init"):
         # Laplacian representation with spacing h

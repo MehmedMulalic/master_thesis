@@ -57,7 +57,7 @@ def dot_kernel32(x, y, out):
         s //= 2
 
     if tid == 0:
-        cuda.atomic.add(out, 0.0, sh[0])
+        cuda.atomic.add(out, 0, sh[0])
 
 @cuda.jit
 def dot_kernel64(x, y, out):
@@ -83,7 +83,7 @@ def dot_kernel64(x, y, out):
         s //= 2
 
     if tid == 0:
-        cuda.atomic.add(out, 0.0, sh[0])
+        cuda.atomic.add(out, 0, sh[0])
 
 @cuda.jit
 def fused_arange_scaled_kernel(N, scale, out):
