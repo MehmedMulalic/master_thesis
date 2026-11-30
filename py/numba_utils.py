@@ -134,56 +134,30 @@ def compute_k_squared(KX, KY, KZ, dx):
 
     return d_out
 
-#TODO: predji preko ovog
-def dot(A, B, tpb: int):
-    """ #! both x and y should be flattened """
-    @cuda.jit
-    def dot_kernel(x, y, out, tpb):
-        """
-        The dot product can be defined naively through two kernels, element multiplication and sum reduction.
-        Element multiplication would be O(3N) : out[i] = a[i] * b[i]; 0 <= i < N.
-        Sum reduction would be O(1N): sum += out[i]; 0 <= i < N.
-        Thus the naive kernel would be O(4N) which can be reduced to O(2N) through the following dot kernel.
-        #! ovdje objasni razliku izmedju naive i ovog novog
+def dot(A, B):
+    """
+    The dot product can be defined naively through two kernels:
+        1. Element multiplication kernel. O(3N) : out[i] = a[i] * b[i]; 0 <= i < N.
+        2. Sum reduction. O(N): sum += out[i]; 0 <= i < N.
 
-        The dot product kernel took inspiration from the following websites:
-        https://doc.sling.si/en/workshops/programming-gpu-cuda/04-programming/03-dotprod/#dot-product-optimized-usage-of-shared-memory-and-reduction
-        https://developer.download.nvidia.com/assets/cuda/files/reduction.pdf
-        """
+    The naive kernel would be O(4N) which can be reduced to O(2N) by fusing both steps,
+    element multiplication is accumulated instead of written to global memory.
 
-        sh     = cuda.shared.array(tpb, float32)
-        tid    = cuda.threadIdx.x
-        idx    = cuda.grid(1) # type: ignore
-        stride = cuda.gridsize(1)
-
-        # Element wise multiplication
-        acc = 0.0
-        while idx < x.size:
-            acc += x[idx] * y[idx]
-            idx += stride
-        sh[tid] = acc
-
-        cuda.syncthreads()
-
-        # Sum reduction (tree-based approach)
-        #* can be optimized further
-        s = tpb // 2
-        while s > 0:
-            if tid < s:
-                sh[tid] += sh[tid + s]
-            cuda.syncthreads()
-            s //= 2
-        if tid == 0:
-            out[cuda.blockIdx.x] = sh[0]
-
+    Further utilizations:
+        1. Grid-strided loop.
+        2. Tree reduction in shared memory.
+        3. One atomic add per block.
     
-    d_out = cuda.device_array(A.size, dtype=np.float32)
-    bpg = calculate_bpg(A.shape, tpb)
-    dot_kernel[bpg, tpb](A, B, d_out)
+    The dot product kernel took inspiration from the following websites [Access date: 18.11.2026]:
+    https://doc.sling.si/en/workshops/programming-gpu-cuda/04-programming/03-dotprod/#dot-product-optimized-usage-of-shared-memory-and-reduction
+    https://developer.download.nvidia.com/assets/cuda/files/reduction.pdf
+    """
 
-    #TODO: shouldnt this be on the device?
-    out = d_out.copy_to_host()
-    return out.sum() #* CUDA: for (int b = 0; b < NBLK; ++b) result += h_partial[b];
+    d_out = cuda.to_device(np.zeros(1, dtype=np.float32))
+    bpg = calculate_bpg(A.shape, TPB)
+    dot_kernel[bpg, TPB](A.reshape(-1), B.reshape(-1), d_out)
+
+    return d_out.copy_to_host()[0]
 
 def fused_arange_scaled(N, scale):
     """Fused function which mimics `np.arange(N) * scale` on the GPU."""
