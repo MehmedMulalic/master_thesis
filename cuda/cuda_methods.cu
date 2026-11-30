@@ -1,4 +1,4 @@
-// Run with the following: nvcc cuda/cuda_methods.cu -lcusparse -lcufft -o output
+// Run with the following: nvcc -I common cuda/cuda_methods.cu -lcusparse -lcufft -o build/cuda_methods
 /*
  * Taken inspiration from the following GitHub repository:
  * https://github.com/NVIDIA/CUDALibrarySamples/
@@ -24,6 +24,41 @@ int cuda_conjugate_gradient() {
 }
 
 int cuda_dcs() {
+    uint64_t seed = 42;
+    uint32_t grid_size = 16;
+    uint32_t particle_count = 5000;
+    uint32_t result_size = grid_size * grid_size * grid_size;
+
+    int threads = 256;
+    int atom_blocks = (particle_count + threads - 1) / threads;
+    int result_blocks = (result_size + threads - 1) / threads;
+
+    uint32_t k0 = seed & 0xFFFFFFFF;
+    uint32_t k1 = seed >> 32;
+
+    float *d_atoms, *d_results, *d_sum;
+    CHECK_CUDA(cudaMalloc(&d_atoms,   sizeof(float) * 4 * particle_count));
+    CHECK_CUDA(cudaMalloc(&d_results, sizeof(float) * result_size));
+    CHECK_CUDA(cudaMalloc(&d_sum,     sizeof(float)));
+    CHECK_CUDA(cudaMemset(d_sum, 0, sizeof(float)));
+
+    fill_atoms<<<atom_blocks, threads>>>(d_atoms, particle_count, grid_size, k0, k1);
+    CHECK_CUDA_KERNEL();
+
+    dcs_kernel<<<result_blocks, threads>>>(d_atoms, d_results, particle_count, grid_size);
+    CHECK_CUDA_KERNEL();
+    
+    sum_kernel<<<result_blocks, threads>>>(d_results, d_sum, result_size);
+    CHECK_CUDA_KERNEL();
+
+    float h_sum = 0.0f;
+    cudaMemcpy(&h_sum, d_sum, sizeof(float), cudaMemcpyDeviceToHost);
+
+    printf("Result: %f\n", h_sum);
+    
+    cudaFree(d_atoms);
+    cudaFree(d_results);
+    cudaFree(d_sum);
     return 0;
 }
 
@@ -205,6 +240,6 @@ int cuda_stencil() {
 }
 
 int main() {
-    cuda_spectral();
+    cuda_dcs();
     return EXIT_SUCCESS;
 }

@@ -5,11 +5,15 @@
 #include <stdlib.h>
 #include <algorithm>
 #include <vector>
+#include <cufft.h>
+#include "philox.cuh"
 
 #pragma once
 
 #define TPB 256
+#define K_E 8.987551786214e9
 
+// Checks whether the last queued kernel returned any errors
 #define CHECK_CUDA_KERNEL()                                                    \
 {                                                                              \
     cudaError_t err = cudaGetLastError();                                      \
@@ -49,6 +53,31 @@
 
 #endif
 
+__global__ void dcs_kernel(float* atoms, float* result, uint32_t particle_count, uint32_t grid_size) {
+    int tid = threadIdx.x + blockIdx.x * blockDim.x;
+    int total = grid_size * grid_size * grid_size;
+    int stride = blockDim.x * gridDim.x;
+
+    for (int i = tid; i < total; i += stride) {
+        float gx = (float)(i % grid_size);
+        float gy = (float)((i / grid_size) % grid_size);
+        float gz = (float)(i / (grid_size*grid_size));
+
+        float potential = 0.0f;
+
+        for (int p = 0; p < particle_count; ++p) {
+            float dx = gx - atoms[4*p + 0];
+            float dy = gy - atoms[4*p + 1];
+            float dz = gz - atoms[4*p + 2];
+    
+            float r2 = dx*dx + dy*dy + dz*dz;
+            if (r2 > 0.0f) potential += atoms[4*p + 3] * rsqrtf(r2);
+        }
+
+        result[i] = K_E * potential;
+    }
+}
+
 __global__ void dct_phase_correction(const cufftComplex* __restrict__ X,
                                      cufftReal* __restrict__ C,
                                      int N, int stride, int elementCount) {
@@ -85,6 +114,17 @@ __global__ void dot_kernel(const float* x, const float* y, float* out, int n) {
 
     if (tid == 0)
         out[blockIdx.x] = sh[0];
+}
+
+__global__ void fill_atoms(float* atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint32_t k1) {
+    int tid = threadIdx.x + blockIdx.x * blockDim.x;
+    if (tid >= n) return;
+
+    atom_t a = philox_atom(tid, grid_size, k0, k1);
+    atoms[4*tid + 0] = a.x;
+    atoms[4*tid + 1] = a.y;
+    atoms[4*tid + 2] = a.z;
+    atoms[4*tid + 3] = a.q;
 }
 
 __global__ void idct_calc_vk(const cufftReal* __restrict__ C,
@@ -132,6 +172,27 @@ __global__ void scaling_kernel(float* data, int element_count, float scale) {
     for (auto i = tid; i < element_count; i += stride) {
         data[i] *= scale;
     }
+}
+
+__global__ void sum_kernel(float* data, float* result, uint32_t n) {
+    __shared__ float sh[TPB];
+
+    int tid = threadIdx.x;
+    int idx = tid + blockIdx.x * blockDim.x;
+
+    float acc = 0.0f;
+    for (int i = idx; i < n; i += blockDim.x * gridDim.x)
+        acc += data[i];
+    
+    sh[tid] = acc;
+    __syncthreads();
+
+    for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
+        if (tid < stride) sh[tid] += sh[tid + stride];
+        __syncthreads();
+    }
+
+    if (tid == 0) atomicAdd(result, sh[0]);
 }
 
 __global__ void unreordering_kernel(const cufftReal* __restrict__ v,

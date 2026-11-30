@@ -1,9 +1,10 @@
 import nvtx
 import cupy as cp
 import numpy as np
+from pathlib import Path
 from exceptions import StabilityException, ConvergenceException
 
-TYPE_ALIAS = cp.float32
+TYPE_ALIAS    = cp.float32
 CG_TYPE_ALIAS = cp.float64
 
 INTEGER_TYPE = {
@@ -18,9 +19,26 @@ SIZEOF_TYPE = {
     cp.float64: 8
 }[TYPE_ALIAS]
 
-K_E = 8.987551786214e9      # https://en.wikipedia.org/wiki/Coulomb%27s_law
+K_E   = 8.987551786214e9    # https://en.wikipedia.org/wiki/Coulomb%27s_law
 ALPHA = 1.6563e-4           # Thermal diffusivity of pure silver (99.9%) (m^2/s)
-DT = 0.0003                 # Time step (s)
+DT    = 0.0003              # Time step (s)
+
+PHILOX = (Path(__file__).parent.parent / "common" / "philox.cuh").read_text()
+FILL_KERNEL = r'''
+extern "C" __global__
+void fill_atoms(float *atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint32_t k1) {
+    uint32_t i = threadIdx.x + blockIdx.x * blockDim.x;
+    if (i >= n) return;
+    
+    atom_t a = philox_atom(i, grid_size, k0, k1);
+    atoms[4*i + 0] = a.x;
+    atoms[4*i + 1] = a.y;
+    atoms[4*i + 2] = a.z;
+    atoms[4*i + 3] = a.q;
+}
+'''
+# Disable fused multiply-add to match other frameworks
+fill = cp.RawKernel(PHILOX + FILL_KERNEL, "fill_atoms", options=("--fmad=false",))
 
 def _init_heat_equation(args, stability=True):
     """
@@ -94,7 +112,6 @@ def cupy_monte_carlo(args, kernel_start_event):
     # Kernel
     with nvtx.annotate("CuPy-MC: Warm-Up Kernel"):
         _ = kernel()
-        cp.cuda.Stream.null.synchronize()
 
     start = cp.cuda.Event()
     end = cp.cuda.Event()
@@ -152,7 +169,6 @@ def cupy_conjugate_gradient(args, kernel_start_event):
     with nvtx.annotate("CuPy-CG: Warm-Up Kernel"):
         cp.cuda.Stream.null.synchronize()
         _ = cg(A, b, rtol=args.tol, maxiter=1)
-        cp.cuda.Stream.null.synchronize()
 
     start = cp.cuda.Event()
     end = cp.cuda.Event()
@@ -186,9 +202,8 @@ def cupy_dcs(args, kernel_start_event):
     Due to a large 3D grid, batch processing is required with a default batch size of 65,536.
     Atoms are defined as an array [x, y, z, q] where x, y, z represent the position and q is the charge.
 
-    The implementation uses NumPy's RNG Generator for deterministic values with a seed of 42.
-    To provide equal data across frameworks, the host generates the values with NumPy which are
-    then communicated to the device.
+    The implementation uses a device-side Philox4x32-10 RNG with a seed of 42
+    to generate deteministic atom positions and charges.
 
     The algorithm is defined with the following steps:
     1. Sample random atom values
@@ -198,6 +213,22 @@ def cupy_dcs(args, kernel_start_event):
     print("")
     print(f"Grid size            :    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
     print(f"Number of particles  :    {args.particle_count:,}\n")
+
+    def make_atoms(n, grid_size, seed):
+        """
+        Utilizes the Philox4x32-10 RNG to define seeded deterministic values directly on the device.
+        Returns the device pointer.
+        """
+        d_atoms = cp.empty((n, 4), dtype=TYPE_ALIAS)
+
+        tpb = 256
+        bpg = (n + tpb - 1) // tpb
+        seed_lo = seed & 0xFF_FF_FF_FF
+        seed_hi = seed >> 32
+        fill((bpg,), (tpb,), (d_atoms, np.uint32(n), np.uint32(grid_size),
+            np.uint32(seed_lo), np.uint32(seed_hi)))
+
+        return d_atoms
 
     def kernel(atoms, chunk=1 << 16, k_e=K_E):
         nx = ny = nz = args.grid_size
@@ -229,21 +260,13 @@ def cupy_dcs(args, kernel_start_event):
 
         return result.reshape(nz, ny, nx)
 
-    rng = np.random.default_rng(42)
-
-    #TODO: Change to Philox RNG
     with nvtx.annotate("CuPy-DCS: Value Init"):
-        atoms = np.empty((args.particle_count, 4), dtype=np.float32)
-        atoms[:, :3] = rng.integers(0, args.grid_size, size=(args.particle_count, 3), endpoint=True, dtype=INTEGER_TYPE)
-        atoms[:, 3] = rng.uniform(np.float32(-5e-6), np.float32(5e-6), size=args.particle_count)
-        
-        d_atoms = cp.asarray(atoms)
+        d_atoms = make_atoms(args.particle_count, args.grid_size, 42)
 
     # Kernel
     with nvtx.annotate("CuPy-DCS: Warm-Up Kernel"):
         cp.cuda.Stream.null.synchronize()
         _ = kernel(d_atoms)
-        cp.cuda.Stream.null.synchronize()
     
     start = cp.cuda.Event()
     end = cp.cuda.Event()
@@ -311,7 +334,6 @@ def cupy_spectral(args, kernel_start_event):
     with nvtx.annotate("CuPy-Spectral: Warm-Up Kernel"):
         cp.cuda.Stream.null.synchronize()
         _ = kernel(u0, k_squared, 1, ALPHA, DT)
-        cp.cuda.Stream.null.synchronize()
 
     start = cp.cuda.Event()
     end = cp.cuda.Event()
@@ -388,7 +410,6 @@ def cupy_spmv(args, kernel_start_event):
     with nvtx.annotate("CuPy-SpMV: Warm-Up Kernel"):
         cp.cuda.Stream.null.synchronize()
         _ = kernel(u0, M, 1)
-        cp.cuda.Stream.null.synchronize()
 
     start = cp.cuda.Event()
     end = cp.cuda.Event()
@@ -461,7 +482,6 @@ def cupy_stencil(args, kernel_start_event):
     with nvtx.annotate("CuPy-Stencil: Warm-Up Kernel"):
         cp.cuda.Stream.null.synchronize()
         _ = kernel(u0.copy(), kernel_array, 1, ALPHA, DT)
-        cp.cuda.Stream.null.synchronize()
 
     start = cp.cuda.Event()
     end = cp.cuda.Event()
