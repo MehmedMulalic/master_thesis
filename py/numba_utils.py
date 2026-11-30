@@ -3,7 +3,7 @@ This module is explicitly defined for single-point precision float32.
 It defines functions to mimic NumPy's syntax.
 """
 
-from numba import cuda, float32
+from numba import cuda, float32, float64
 from numba.cuda.cudadrv.devicearray import DeviceNDArray
 from scipy.sparse import dia_matrix
 from numba_config import *
@@ -34,7 +34,7 @@ def compute_k_squared_kernel(KX, KY, KZ, dx, out):
         )
 
 @cuda.jit
-def dot_kernel(x, y, out):
+def dot_kernel32(x, y, out):
     sh     = cuda.shared.array(TPB, float32)
     tid    = cuda.threadIdx.x
     i      = cuda.grid(1) # type: ignore
@@ -57,7 +57,33 @@ def dot_kernel(x, y, out):
         s //= 2
 
     if tid == 0:
-        cuda.atomic.add(out, 0, sh[0])
+        cuda.atomic.add(out, 0.0, sh[0])
+
+@cuda.jit
+def dot_kernel64(x, y, out):
+    sh     = cuda.shared.array(TPB, float64)
+    tid    = cuda.threadIdx.x
+    i      = cuda.grid(1) # type: ignore
+    stride = cuda.gridsize(1)
+
+    # Element wise multiplication
+    acc = 0.0
+    while i < x.size:
+        acc += x[i] * y[i]
+        i += stride
+    sh[tid] = acc
+    cuda.syncthreads()
+
+    # Sum reduction (tree-based approach)
+    s = cuda.blockDim.x // 2
+    while s > 0:
+        if tid < s:
+            sh[tid] += sh[tid + s]
+        cuda.syncthreads()
+        s //= 2
+
+    if tid == 0:
+        cuda.atomic.add(out, 0.0, sh[0])
 
 @cuda.jit
 def fused_arange_scaled_kernel(N, scale, out):
@@ -120,12 +146,15 @@ def arange(stop):
 
     return d_out
 
-def axpy(a, x, y):
-    d_out = cuda.device_array(y.size, dtype=np.float32)
+def axpy(a: float, x, y, dtype):
+    x_out = cuda.to_device(x)
+    y_out = cuda.to_device(y)
+    d_out = cuda.device_array(y.size, dtype=dtype)
+    
     bpg = calculate_bpg(y.shape, TPB)
-    axpy_kernel[bpg, TPB](a, x, y, d_out)
+    axpy_kernel[bpg, TPB](a, x_out, y_out, d_out)
 
-    return d_out
+    return d_out.copy_to_host()
 
 def compute_k_squared(KX, KY, KZ, dx):
     d_out = cuda.device_array(KX.shape, dtype=np.float32)
@@ -134,7 +163,7 @@ def compute_k_squared(KX, KY, KZ, dx):
 
     return d_out
 
-def dot(A, B):
+def dot(A, B, dtype):
     """
     The dot product can be defined naively through two kernels:
         1. Element multiplication kernel. O(3N) : out[i] = a[i] * b[i]; 0 <= i < N.
@@ -153,9 +182,14 @@ def dot(A, B):
     https://developer.download.nvidia.com/assets/cuda/files/reduction.pdf
     """
 
-    d_out = cuda.to_device(np.zeros(1, dtype=np.float32))
+    A_out = cuda.to_device(A.reshape(-1))
+    B_out = cuda.to_device(B.reshape(-1))
+    d_out = cuda.to_device(np.zeros(1, dtype=dtype))
+    
     bpg = calculate_bpg(A.shape, TPB)
-    dot_kernel[bpg, TPB](A.reshape(-1), B.reshape(-1), d_out)
+    if dtype == np.float32: dot_kernel32[bpg, TPB](A_out, B_out, d_out)
+    elif dtype == np.float64: dot_kernel64[bpg, TPB](A_out, B_out, d_out)
+    else: return TypeError("Unknown data type. Please retry with either np.float32 or np.float64")
 
     return d_out.copy_to_host()[0]
 
@@ -202,12 +236,17 @@ def meshgrid_3d(x, y, z):
 
     return X_out, Y_out, Z_out
 
-def spmv(A: dia_matrix, x):
-    d_out = cuda.device_array(A.shape[0], dtype=np.float32)
+def spmv(A: dia_matrix, x, dtype):
+    indptr = cuda.to_device(A.indptr)
+    indices = cuda.to_device(A.indices)
+    data = cuda.to_device(A.data)
+    x_out = cuda.to_device(x)
+    d_out = cuda.device_array(A.shape[0], dtype=dtype)
+    
     bpg = calculate_bpg(A.shape, TPB)
-    spmv_csr[bpg, TPB](A.indptr, A.indices, A.data, x, d_out)
+    spmv_csr[bpg, TPB](indptr, indices, data, x_out, d_out)
 
-    return d_out
+    return d_out.copy_to_host()
 
 # def init_sparse_laplacian_array(n: int, dx: float, tpb: tuple[int, ...]):
 #     @cuda.jit("void(float32[:]), void(float32[:]), void(float32[:])")
