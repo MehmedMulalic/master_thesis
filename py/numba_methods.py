@@ -16,7 +16,7 @@ import math
 import nvtx
 import numba_utils as nu
 
-TYPE_ALIAS = np.float32
+TYPE_ALIAS    = np.float32
 CG_TYPE_ALIAS = np.float64
 
 INTEGER_TYPE = {
@@ -322,20 +322,17 @@ def numba_spectral(args, kernel_start_event):
         N = args.grid_size
 
         # Frequency grid
-        kx = nu.fused_arange_scaled(N, PI / N)
-        ky = nu.fused_arange_scaled(N, PI / N)
-        kz = nu.fused_arange_scaled(N, PI / N)
+        kx = nu.fused_arange_scaled(N, np.pi / N)
+        ky = nu.fused_arange_scaled(N, np.pi / N)
+        kz = nu.fused_arange_scaled(N, np.pi / N)
         KX, KY, KZ = nu.meshgrid_3d(kx, ky, kz)
         
         # Eigenvalues for Neumann BC
         k_squared = nu.compute_k_squared(KX, KY, KZ, dx)
         bpg_3d = nu.calculate_bpg(k_squared.shape, TPB_3D)
 
-    # Kernel
     with nvtx.annotate("Numba-Spectral: Warm-Up Kernel"):
-        cuda.synchronize()
         kernel(u0, k_squared, 1, bpg_3d)
-        cuda.synchronize()
 
     start = cuda.event()
     end = cuda.event()
@@ -345,7 +342,6 @@ def numba_spectral(args, kernel_start_event):
 
     with nvtx.annotate("Numba-Spectral: Main Kernel"):
         u_final = kernel(u0, k_squared, num_steps, bpg_3d)
-        cuda.synchronize()
 
     end.record()
     end.synchronize()
@@ -429,11 +425,8 @@ def numba_stencil(args, kernel_start_event):
         u_step = cuda.device_array(u.shape, dtype=u.dtype)
         bpg = nu.calculate_bpg(u.shape, TPB_3D)
 
-    # Kernel
     with nvtx.annotate("Numba-Stencil: Warm-Up Kernel"):
-        cuda.synchronize()
         kernel[bpg, TPB_3D](u, u_step, N, dx, ALPHA, DT)
-        cuda.synchronize()
 
     start = cuda.event()
     end = cuda.event()
@@ -445,8 +438,6 @@ def numba_stencil(args, kernel_start_event):
         for _ in range(num_steps):
             kernel[bpg, TPB_3D](u, u_step, N, dx, ALPHA, DT)
             u, u_step = u_step, u
-
-        cuda.synchronize()
 
     end.record()
     end.synchronize()
