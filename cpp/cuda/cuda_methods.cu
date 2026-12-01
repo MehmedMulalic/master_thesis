@@ -5,7 +5,7 @@
  * 
  * Macro definitions are commonly used across many authors
  * which is why they are copied as-is from the repository.
- */
+*/
 
 #include "helper_cuda.cuh"
 #include <cuda_runtime.h>
@@ -162,6 +162,15 @@ int cuda_spectral() {
     return 0;
 }
 
+/*
+ * Calculates the heat equation through sparse matrix vector multiplication y = ax.
+ * Assumes equal spacing in all three dimensions (dx=dy=dz). Will not work for unequal spacing.
+
+ * The equation is defined as u_{n+1} = M * u_{n} where M is the sparse matrix defined as
+ * M = (I + alpha * delta t * laplacian) * u_n, where u_n is the flattened temperature field vector.
+
+ * Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
+*/
 int cuda_spmv() {
     const int64_t A_num_rows = 4;
     const int64_t A_num_cols = 4;
@@ -235,6 +244,16 @@ int cuda_spmv() {
     return 0;
 }
 
+/*
+ * Explicit 7-point stencil for the 3D heat equation.
+ * Assumes equal spacing in all three dimensions (dx=dy=dz). Will not work for unequal spacing.
+ *
+ * This implementation utilizes CuPy's whole-array operations, meaning that the stencil is
+ * calculated by convolving the heat matrix with the laplacian kernel.
+
+ * Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
+ * Uses the 'reflect' mode as per defined Neumann boundary condition.
+*/
 int cuda_stencil() {
     return 0;
 }
