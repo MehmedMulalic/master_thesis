@@ -294,31 +294,73 @@ function julia_spectral(args)
 end
 
 """
-Calculates the sparse matrix vector multiplication y = Ax.
+Calculates the heat equation through sparse matrix vector multiplication y = ax.
+Assumes equal spacing in all three dimensions (dx=dy=dz). Will not work for unequal spacing.
 
-The kernel utilizes power iteration to increase its duration.
+The equation is defined as u_{n+1} = M * u_{n} where M is the sparse matrix defined as
+M = (I + alpha * delta t * laplacian) * u_n, where u_n is the flattened temperature field vector.
+
+Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
 """
 function julia_spmv(args)
-    @printf("Amount of iterations:       %d\n", args["iterations"])
 
-    N = 300_000
-    density = 0.001f0
-    nnz = round(Int, N * N * density)
-    if nnz > MAX_NNZ
-        throw(error(
-            "Requested matrix would contain $nnz nonzeros." *
-            "Maximum allowed is $MAX_NNZ."
-        ))
+    @printf("\n")
+    @printf("Grid size             :    [%d, %d, %d]\n", args["grid-size"], args["grid-size"], args["grid-size"])
+    @printf("Amount of iterations  :    %d\n", args["iterations"])
+
+    function init_sparse_laplacian_array(n, dx::Float32)
+        lower  = ones(n-1)
+        middle = fill(-2.0f0, n)
+        upper  = ones(n-1)
+
+        # Neumann BC
+        lower[end] = 2.0f0
+        upper[1]   = 2.0f0
+        
+        D = spdiagm(-1 => lower, 0 => middle, 1 => upper)
+        I = sparse(I, n, n)
+
+        L = (
+            kron(kron(D, I), I) +
+            kron(kron(I, D), I) +
+            kron(kron(I, I), D)
+        ) / dx^2
+
+        return L
     end
 
-    CUDA.seed!(42)
+    function kernel(u, M, num_steps)
+        for _ in 1:num_steps
+            u = M * u
+        end
 
-    x = CUDA.rand(Float32, N)
-    A = sprand(Float32, N, N, density)
-    dA = CuSparseMatrixCSR(A)
+        return u
+    end
+    
+    
+    @NVTX.range "Julia-SpMV: Value Init" begin
+        u0, dx, num_steps = init_heat_equation(args)
+        L = init_sparse_laplacian_array(args.grid_size, dx)
+        N = length(u0)
 
-    _ = dA * x
-    y = dA * x
+        u0 = vec(u)
+        I = sparse(I, N, N)
+        M = I + (ALPHA * DT * L)
+    end
+
+    @NVTX.range "Julia-SpMV: H2D Communicatin" begin
+        d_M = CUDA.CuSparseArrayCSR{TypeAlias}(M)
+    end
+
+    @NVTX.range "Julia-SpMV: Warm-Up Kernel" begin
+        _ = kernel(u0, d_M, 1)
+    end
+
+    @NVTX.range "Julia-SpMV: Main Kernel" begin
+        u = kernel(u0, d_M, num_steps)
+    end
+
+    return
 end
 
 """
