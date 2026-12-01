@@ -147,14 +147,20 @@ function julia_dcs(args; seed::Int64=0)
 end
 
 """
-Solve the 3D heat equation using a spectral method.
+Solve the 3D heat equation using spectral evolution.
+Assumes equal spacing in all three dimensions (dx=dy=dz). Will not work for unequal spacing.
+
+Stability is unconditionally stable for this numerical method.
+
 1. Transform the initial temperature field to frequency space
-2. Evolve the frequency modes over time and transform back to the spatial domain
+2. Evolve the frequency modes over time
+3. Transform back to the spatial domain
 """
 function julia_spectral(args)
+    @printf("\n")
     @printf("Grid size:              [%d, %d, %d]\n", args["grid-size"], args["grid-size"], args["grid-size"])
 
-    function kernel(u0, alpha, k_squared, dt, num_steps)
+    function kernel(u0, k_squared, num_steps, alpha, dt)
         u_hat = dct(u0, (1, 2, 3))
         evolution_operator = exp.(alpha .* k_squared .* dt)
 
@@ -166,59 +172,34 @@ function julia_spectral(args)
         return real.(u_final)
     end
 
-    A = 100.0f0                     # Peak temperature (°C)
-    sigma_initial = 0.2f            # Initial width (m)
-    alpha = 1.6563f-4               # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 
-    x0 = y0 = z0 = 0.5f             # Center
-    Lx = Ly = Lz = 1.0f0            # Domain limit (metres)
-    nx = ny = nz = args["grid-size"]
+    @NVTX.range "Julia-Spectral: Value Init" begin
+        u0, dx, num_steps = init_heat_equation(args, stability=false)
+        N = size(u0, 1)
 
-    dx = Lx / (nx - 1)              # x spacing
-    dy = Ly / (ny - 1)              # y spacing
-    dz = Lz / (nz - 1)              # z spacing
-    dt = 3f-4                       # Time step (s)
-    t_final = 60                    # Final time step (s)
-    num_steps = round(Int32, t_final / dt)
-
-    devx = CuArray{TypeAlias}(undef, nx)
-    devy = CuArray{TypeAlias}(undef, ny)
-    devz = CuArray{TypeAlias}(undef, nz)
-    devx .= range(0.0f0, Lx, nx)
-    devy .= range(0.0f0, Ly, ny)
-    devz .= range(0.0f0, Lz, nz)
+        # Frequency grid
+        kx = pi .* (0:N-1) ./ N
+        ky = pi .* (0:N-1) ./ N
+        kz = pi .* (0:N-1) ./ N
+        KX = reshape(kx, :, 1, 1)
+        KY = reshape(ky, 1, :, 1)
+        KZ = reshape(kz, 1, 1, :)
+        
+        # Eigenvalues for Neumann BC
+        k_squared = (
+            2 .* (cos.(KX) .- 1) ./ dx^2 .+
+            2 .* (cos.(KY) .- 1) ./ dy^2 .+
+            2 .* (cos.(KZ) .- 1) ./ dz^2
+        )
+    end
     
-    # NumPy's meshgrid equates to Julia's reshaping which is
-    # automatically broadcasted during u0 and frequency grid calculations.
-    X = reshape(devx, :, 1, 1)
-    Y = reshape(devy, 1, :, 1)
-    Z = reshape(devz, 1, 1, :)
+    @NVTX.range "Julia-Spectral: Warm-Up Kernel" begin
+        _ = kernel(u0, k_squared, 1, ALPHA, DT)
+    end
 
-    # Initial condition (Gaussian bump)
-    u0 = A .* exp.(
-        -(
-            (X .- x0).^2 .+
-            (Y .- y0).^2 .+
-            (Z .- z0).^2
-        ) ./ (2 * sigma_initial^2)
-    )
-    N = size(u0, 1)
-
-    # Frequency grid
-    kx = pi .* (0:N-1) ./ N
-    ky = pi .* (0:N-1) ./ N
-    kz = pi .* (0:N-1) ./ N
-
-    KX = reshape(kx, :, 1, 1)
-    KY = reshape(ky, 1, :, 1)
-    KZ = reshape(kz, 1, 1, :)
-    
-    # Eigenvalues for Neumann BC
-    k_squared = (
-        2 .* (cos.(KX) .- 1) ./ dx^2 .+
-        2 .* (cos.(KY) .- 1) ./ dy^2 .+
-        2 .* (cos.(KZ) .- 1) ./ dz^2
-    )
+    @NVTX.range "Julia-Spectral: Main Kernel" begin
+        u_final = kernel(u0, k_squared, num_steps, ALPHA, DT)
+    end
     
     return
 end
