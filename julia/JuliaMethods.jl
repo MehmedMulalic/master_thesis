@@ -10,11 +10,13 @@ export julia_monte_carlo, julia_conjugate_gradient, julia_dcs
 export julia_spectral, julia_spmv, julia_stencil
 
 const TypeAlias = Float32
+const CGTypeAlias = Float64
 const IntegerTypeAlias = Int32
 
 const K_E   = 8.987551786214f9    # https://en.wikipedia.org/wiki/Coulomb%27s_law
 const ALPHA = 1.6563f-4
 const DT    = 0.0003f0
+const PI    = Float32(pi)
 
 @inline function philox4x32_10(c0::UInt32, c1::UInt32, c2::UInt32, c3::UInt32,
                                k0::UInt32, k1::UInt32)
@@ -185,7 +187,7 @@ function julia_dcs(args)
 
     @printf("\n")
     @printf("Grid size:              [%d, %d, %d]\n", args["grid-size"], args["grid-size"], args["grid-size"])
-    @printf("Amount of particles:    %d\n", args["particle-count"])
+    @printf("Amount of particles:    %d\n\n", args["particle-count"])
 
     function fill_atoms(n::UInt32, grid_size::UInt32, seed::Int64)
         d_atoms = CuArray{TypeAlias}(undef, n, 4)
@@ -271,8 +273,7 @@ Stability is unconditionally stable for this numerical method.
 3. Transform back to the spatial domain
 """
 function julia_spectral(args)
-    @printf("\n")
-    @printf("Grid size:              [%d, %d, %d]\n", args["grid-size"], args["grid-size"], args["grid-size"])
+    @printf("\nGrid size:    [%d, %d, %d]\n\n", args["grid-size"], args["grid-size"], args["grid-size"])
 
     function kernel(u0, k_squared, num_steps, alpha, dt)
         u_hat = dct(u0, (1, 2, 3))
@@ -292,9 +293,9 @@ function julia_spectral(args)
         N = size(u0, 1)
 
         # Frequency grid
-        kx = pi .* (0:N-1) ./ N
-        ky = pi .* (0:N-1) ./ N
-        kz = pi .* (0:N-1) ./ N
+        kx = PI .* (0:N-1) ./ N
+        ky = PI .* (0:N-1) ./ N
+        kz = PI .* (0:N-1) ./ N
         KX = reshape(kx, :, 1, 1)
         KY = reshape(ky, 1, :, 1)
         KZ = reshape(kz, 1, 1, :)
@@ -331,7 +332,7 @@ function julia_spmv(args)
 
     @printf("\n")
     @printf("Grid size             :    [%d, %d, %d]\n", args["grid-size"], args["grid-size"], args["grid-size"])
-    @printf("Amount of iterations  :    %d\n", args["iterations"])
+    @printf("Amount of iterations  :    %d\n\n", args["iterations"])
 
     function init_sparse_laplacian_array(n, dx::Float32)
         lower  = ones(n-1)
