@@ -400,4 +400,11 @@ function julia_stencil(args)
     return
 end
 
+if abspath(PROGRAM_FILE) == @__FILE__
+    error("""
+    ERROR: this module is not intended to be executed directly.
+    Please run solver.jl instead.
+    """)
+end
+
 end
