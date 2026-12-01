@@ -10,6 +10,7 @@ export julia_monte_carlo, julia_conjugate_gradient, julia_dcs
 export julia_spectral, julia_spmv, julia_stencil
 
 const TypeAlias = Float32
+const IntegerTypeAlias = Int32
 
 const K_E   = 8.987551786214f9    # https://en.wikipedia.org/wiki/Coulomb%27s_law
 const ALPHA = 1.6563f-4
@@ -86,23 +87,7 @@ Returns the initial condition u0 stored on the device, spacing Δx, and the numb
     return u0, dx, num_steps
 end
 
-function fill_atoms!(atoms, n::UInt32, grid_size::UInt32, k0::UInt32, k1::UInt32)
-    idx = threadIdx().x + (blockIdx().x -1) * blockDim.x
-    if idx <= n
-        result = philox4x32_10(UInt32(idx-1), 0x00000000, 0x00000000, 0x00000000, k0, k1)
-        range = UInt64(grid_size) + 1 # [0, grid_size]
-
-        atoms[1, i] = (UInt64(result[1]) * range) >> 32
-        atoms[2, i] = (UInt64(result[2]) * range) >> 32
-        atoms[3, i] = (UInt64(result[3]) * range) >> 32
-
-        uniform = Float32(r[4] >> 8) * Float32(2^-24)
-        atoms[4, i] = 1.0f-5 * uniform - 5.0f-6 # [-5e-6, 5e-6]
-    end
-    
-    return nothing
-end
-
+#! THIS IS NOT DONE
 """
 Monte Carlo integration of the Gaussian integral.
 The theoretical value should converge to pi ** (d / 2) as N approaches infinity.
@@ -172,26 +157,54 @@ end
 
 """
 Implementation of the Direct Coulomb Summation.
-Due to a large 3D grid, batch processing is required with a default value of 65,536.
+Due to a large 3D grid, batch processing is required with a default batch size of 65,536.
+Atoms are defined as an array [x, y, z, q] where x, y, z represent the position and q is the charge.
 
-Defines atoms as an array of [x, y, z, q] where x, y, z are the position and q is the charge.
+The implementation uses a device-side Philox4x32-10 RNG with a seed of 42
+to generate deteministic atom positions and charges.
+
+The algorithm is defined with the following steps:
 1. Sample random atom values
-2. Calculate U = k_e * (Ei qi/ri)
+2. Calculate U = k_e * (∑_i q_i / r_i)
 """
-function julia_dcs(args; seed::Int64=0)
+function julia_dcs(args)
+
+    @printf("\n")
     @printf("Grid size:              [%d, %d, %d]\n", args["grid-size"], args["grid-size"], args["grid-size"])
     @printf("Amount of particles:    %d\n", args["particle-count"])
 
-    function kernel(atoms, result; chunk::Int64=1 << 16, k_e = K_E)
+    function fill_atoms(n::UInt32, grid_size::UInt32, seed::Int64)
+        d_atoms = CuArray{TypeAlias}(undef, n, 4)
+        seed_lo = UInt32(seed & 0xFFFFFFFF)
+        seed_hi = UInt32(seed >> 32)
+        
+        idx = threadIdx().x + (blockIdx().x -1) * blockDim.x
+        if idx <= n
+            result = philox4x32_10(UInt32(idx-1), 0x00000000, 0x00000000, 0x00000000, seed_lo, seed_hi)
+            range = UInt64(grid_size) + 1 # [0, grid_size]
+
+            atoms[1, i] = (UInt64(result[1]) * range) >> 32
+            atoms[2, i] = (UInt64(result[2]) * range) >> 32
+            atoms[3, i] = (UInt64(result[3]) * range) >> 32
+
+            uniform = Float32(r[4] >> 8) * Float32(2^-24)
+            atoms[4, i] = 1.0f-5 * uniform - 5.0f-6 # [-5e-6, 5e-6]
+        end
+        
+        return d_atoms
+    end
+
+    function kernel(atoms; chunk::Int64=1 << 16)
         nx = ny = nz = args["grid-size"]
         total = nx * ny * nz
 
+        result = CuArray{TypeAlias}(undef, total)
         pos = @view atoms[:, 1:3]
         q = @view atoms[:, 4]
 
         for start in 1:chunk:total
-            stop = min(start + chunk, total) #? minus jedan?
-            idx = CuArray(start:stop)
+            stop = min(start + chunk, total)
+            idx = CuArray{IntegerTypeAlias}(start:stop)
 
             gx = Float32.(idx .% nx)
             gy = Float32.((idx .// nx) % ny)
@@ -199,9 +212,9 @@ function julia_dcs(args; seed::Int64=0)
 
             # Broadcasting: shape (chunk_size, 1) - shape (1, particle_count)
             # shape (chunk_size, particle_count)
-            dx = reshape(gx, :, 1) .- reshape(pos[:, 1], 1, :)
-            dy = reshape(gy, :, 1) .- reshape(pos[:, 2], 1, :)
-            dz = reshape(gz, :, 1) .- reshape(pos[:, 3], 1, :)
+            dx = reshape(gx, :, 1) .- reshape(pos, 1, :, 1)
+            dy = reshape(gy, :, 1) .- reshape(pos, 1, :, 2)
+            dz = reshape(gz, :, 1) .- reshape(pos, 1, :, 3)
 
             r = sqrt.(dx.^2 .+ dy.^2 .+ dz.^2)
             r = ifelse.(r .> 0, r, 1f0) # Avoid division by zero
@@ -211,28 +224,26 @@ function julia_dcs(args; seed::Int64=0)
                 reshape(q, 1, :) ./ r,
                 0f0
             )
-            result[start:start+length(idx)] .= k_e .* vec(sum(contrib, dims=2))
+            result[start:start + length(idx)] .= K_E .* vec(sum(contrib, dims=2))
         end
         
         return reshape(result, nz, ny, nx)
     end
     
-    if seed != 0
-        CUDA.seed!(seed)
+   
+    NVTX.@range "Julia-DCS: Value Init" begin
+        d_atoms = fill_atoms(args["particle-count"], args["grid-size"], 42)
     end
 
-    atoms = empty(TypeAlias, args["particle-count"], 4)
-    atoms[:, 1:3] .= CUDA.rand(TypeAlias, 0, args["grid-size"], args["particle-count"], 3)
-    atoms[:, 4] .= 1f-5 .* CUDA.rand(args["particle-count"]) .- 5f-6
-    
-    total = args["grid-size"]^3
-    d_atoms = cp.asarray(atoms)
-    result = CuArray{TypeAlias}(undef, total)
+    NVTX.@range "Julia-DCS: Warm-Up Kernel" begin
+        _ = kernel(d_atoms, result)
+    end
 
-    d_q = kernel(d_atoms, result)
-    q = Array(d_q)
+    NVTX.@range "Julia-DCS: Main Kernel" begin
+        d_q = kernel(d_atoms, result)
+    end
 
-    return sum(q)
+    return sum(d_q)
 end
 
 """
