@@ -118,41 +118,55 @@ function julia_monte_carlo(args, seed::Int64=0)
 end
 
 """
-Implementation which uses Conjugate Gradient to solve -d^2u/dx^2 = sin(pi * x) with
-Dirichlet boundary conditions, u(0) = u(1) = 1, whose exact solution is known to be u = sin(pi*x) / pi**2.
+Implementation which uses Conjugate Gradient to solve -d^2u/dx^2 = sin(PI * x) with
+Dirichlet boundary conditions, u(0) = u(1) = 0, whose exact solution is known to be u = sin(PI*x) / PI**2.
 
-Initial x is set to 0.
+Initial x is set exclusively to 0. Uses double precision float64 in order to achieve convergence tolerance.
 1. Build the sparse Laplacian matrix A
-2. Calculate the solution b
-3. Iterate until convergence
+2. Calculate the right-hand-side vector b = sin(PI * x)
+3. Apply CG to solve A*x = b until convergence
 """
 function julia_conjugate_gradient(args)
-    @printf("Problem size N:            %d\n", args["N"])
-    @printf("Maximum iteration count:   %d\n", args["maxiter"])
+
+    @printf("\n")
+    @printf("Problem size N           :    %d\n", args["N"])
+    @printf("Maximum iteration count  :    %d\n", args["maxiter"])
+    @printf("Problem tolerance        :    %d\n\n", args["tol"])
 
     # Laplacian representation with spacing h
     # -d^2u/dx^2 = -u[i-1] + 2u[i] - u[i+1], thus off-diagonals are -1 and diagonals are 2
-    h = 1.0f0 / (args["N"] + 1)
-    main_diag = fill(2.0f0, args["N"])
-    off_diag = fill(-1.0f0, args["N"]-1)
+    @NVTX.range "Julia-CG: Value Init" begin
+        h         = 1.0 / (args["N"] + 1)
+        main_diag = fill(2.0, args["N"])
+        off_diag  = fill(-1.0, args["N"]-1)
 
-    # A = -d^2/dx^2; Au = -d^2u/dx^2
-    A = spdiagm(-1 => off_diag, 0 => main_diag, 1 => off_diag)
-    A ./= (h^2)
+        # A = -d^2/dx^2; Au = -d^2u/dx^2
+        A = spdiagm(-1 => off_diag, 0 => main_diag, 1 => off_diag)
+        A ./= (h^2)
 
-    # Grid skips the 0 boundary values
-    # Au = sin(pi * x); b = sin(pi * x); Au = b
-    grid = CuArray{TypeAlias}(undef, args["N"+2])
-    grid = range(0.0f0, 1.0f0, length=args["N"]+2)[2:end-1]
-    b = sin.(pi .* grid)
+        # Grid skips the 0 boundary values
+        # Au = sin(PI * x); b = sin(PI * x); Au = b
+        grid = CuArray{CGTypeAlias}(undef, args["N"+2])
+        grid = range(0.0, 1.0, length=args["N"]+2)[2:end-1]
+        d_b = cu(sin.(pi .* grid))
 
-    devA = CUDA.CuSparseMatrixCSR(A)
-    devb = CuArray(b)
-    _ = Krylov.cg(devA, devb; rtol=1e-10, itmax=args["maxiter"])
+        d_A = CUDA.CuSparseMatrixCSR{CGTypeAlias}(A)
+    end
+    
+    @NVTX.range "Julia-CG: Warm-Up Kernel" begin
+        _ = Krylov.cg(d_A, d_b; rtol=1e-10, itmax=args["maxiter"])
+    end
 
-    x, stats = Krylov.cg(devA, devb; rtol=1e-10, itmax=args["maxiter"])
+    @NVTX.range "Julia-CG: Main Kernel" begin
+        u, stats = Krylov.cg(d_A, d_b; rtol=1e-10, itmax=args["maxiter"])
+    end
 
-    return
+    residual = norm(b - d_A*u) / norm(b)
+    if residual > 1e-4
+        @printf("\nWarning: Residual is %f, consider increasing maxiter\n", residual)
+    end
+    
+    return sum(u)
 end
 
 """
