@@ -1,18 +1,107 @@
 module JuliaMethods
 
 using LinearAlgebra, SparseArrays
-using CUDA, CUDA.CUSPARSE
+using NVTX, CUDA, CUDA.CUSPARSE
 using Statistics
 using Printf
-using Krylov
-using FFTW
+using FFTW, Krylov
 
 export julia_monte_carlo, julia_conjugate_gradient, julia_dcs
 export julia_spectral, julia_spmv, julia_stencil
 
 const TypeAlias = Float32
-const MAX_NNZ = 4_000_000_000     # 32GB VRAM
-const K_E = 8.987551786214e9      # https://en.wikipedia.org/wiki/Coulomb%27s_law
+
+const K_E   = 8.987551786214f9    # https://en.wikipedia.org/wiki/Coulomb%27s_law
+const ALPHA = 1.6563f-4
+const DT    = 0.0003f0
+
+@inline function philox4x32_10(c0::UInt32, c1::UInt32, c2::UInt32, c3::UInt32,
+                               k0::UInt32, k1::UInt32)
+    M0 = UInt64(0xD2511F53)
+    M1 = UInt64(0xCD9E8D57)
+    W0 = UInt64(0x9E3779B9)
+    W1 = UInt64(0xBB67AE85)
+                               
+    for _ in 1:10
+        p0 = M0 * UInt64(c0)
+        p0 = M1 * UInt64(c2)
+
+        hi0 = (p0 >> 32) % UInt32; lo0 = p0 % UInt32
+        hi1 = (p1 >> 32) % UInt32; lo1 = p1 % Uint32
+
+        c0, c2 = hi1 ^ c1 ^ k0, hi0 ^ c3 ^ k1
+        c1, c3 = lo1, lo0
+
+        k0 += W0
+        k1 += W1
+    end
+
+    return c0, c1, c2, c3
+end
+
+"""
+Defines inital values for numerical methods which solve the heat equation.
+Assumes x0 = y0 = z0.
+
+Returns the initial condition u0 stored on the device, spacing Δx, and the number of steps.
+"""
+@inline function init_heat_equation(args, stability=true)
+    A = 100.0f0                             # Peak temperature (°C)
+    sigma_initial = 0.2f0                   # Initial width (m)
+    alpha = 1.6563f-4                       # Thermal diffusivity of pure silver (99.9%) (m^2/s)
+
+    x0 = y0 = z0 = 0.5f0                    # Center
+    Lx = Ly = Lz = 1.0f0                    # Domain limit (metres)
+    nx = ny = nz = args["grid-size"]
+
+    dx = Lx / (nx - 1)                      # x spacing
+    t = round(Int32, 60 * args["t_final"])  # Final time step (s)
+    num_steps = round(Int32, t / DT)
+
+    # Stability
+    r = alpha * DT / (dx^2)
+    if r > 1/6 && stability
+        throw(StabilityError("Unstable simulation; must be below 0.167. Current r: $(r)"))
+    end
+
+    d_x = CuArray{TypeAlias}(undef, nx)
+    d_y = CuArray{TypeAlias}(undef, ny)
+    d_z = CuArray{TypeAlias}(undef, nz)
+    d_x .= range(0.0f0, Lx, nx)
+    d_y .= range(0.0f0, Ly, ny)
+    d_z .= range(0.0f0, Lz, nz)
+    X = reshape(d_x, :, 1, 1)
+    Y = reshape(d_y, 1, :, 1)
+    Z = reshape(d_z, 1, 1, :)
+
+    # Initial condition (Gaussian bump)
+    u0 = A .* exp.(
+        -(
+            (X .- x0).^2 .+
+            (Y .- y0).^2 .+
+            (Z .- z0).^2
+        ) ./ (2.0f0 * sigma_initial^2)
+    )
+
+    return u0, dx, num_steps
+end
+
+function fill_atoms!(atoms, n::UInt32, grid_size::UInt32, k0::UInt32, k1::UInt32)
+    idx = threadIdx().x + (blockIdx().x -1) * blockDim.x
+    if idx <= n
+        result = philox4x32_10(UInt32(idx-1), 0x00000000, 0x00000000, 0x00000000, k0, k1)
+        range = UInt64(grid_size) + 1 # [0, grid_size]
+
+        atoms[1, i] = (UInt64(result[1]) * range) >> 32
+        atoms[2, i] = (UInt64(result[2]) * range) >> 32
+        atoms[3, i] = (UInt64(result[3]) * range) >> 32
+
+        uniform = Float32(r[4] >> 8) * Float32(2^-24)
+        atoms[4, i] = 1.0f-5 * uniform - 5.0f-6 # [-5e-6, 5e-6]
+    end
+    
+    return nothing
+end
 
 """
 Monte Carlo integration of the Gaussian integral.
