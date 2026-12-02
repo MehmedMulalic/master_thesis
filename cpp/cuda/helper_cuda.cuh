@@ -154,23 +154,21 @@ __global__ void idct_calc_vk(const cufftReal* __restrict__ C,
                                  0.5 * (a*s - b*c));
 }
 
-__global__ void init_u0(float* u0, float Lx, float nx, float A, float x0, float sigma_initial) {
-    int i = threadIdx.x + blockIdx.x * blockDim.x;
-    int j = threadIdx.y + blockIdx.y * blockDim.y;
-    int k = threadIdx.z + blockIdx.z * blockDim.z;
+__global__ void init_u0(float* u0, float Lx, int nx, float A, float x0, float sigma_initial) {
+    int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    int N = nx*nx*nx;
 
-    if (i >= nx || j >= nx || k >= nx) return;
+    if (idx >= N) return;
+    
+    int k = idx % nx;
+    int j = (idx / nx) % nx;
+    int i = idx / (nx*nx);
     
     float delta = Lx / (nx-1);
-    float x = i * delta;
-    float y = j * delta;
-    float z = k * delta;
-
-    float dx = x - x0;
-    float dy = y - x0;
-    float dz = z - x0;
-
-    int idx = i * (nx*nx) + j * nx + k;
+    float dx = i*delta - x0;
+    float dy = j*delta - x0;
+    float dz = k*delta - x0;
+    
     u0[idx] = A * expf(
         -(dx*dx + dy*dy + dz*dz) /
         (2.0f * sigma_initial * sigma_initial)
