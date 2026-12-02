@@ -24,6 +24,12 @@ int get_blocks(int size) {
     return (size + TPB - 1) / TPB;
 }
 
+/*
+ * Defines inital values for numerical methods which solve the heat equation.
+ * Assumes x0 = y0 = z0.
+
+ * Returns the initial condition u0 stored on the device, spacing Δx, and the number of steps.
+*/
 void init_heat_equation(float* d_u0, float &dx, int &num_steps) {
     float A = 100.0f;
     float sigma_initial = 0.2f;
@@ -46,6 +52,7 @@ void init_heat_equation(float* d_u0, float &dx, int &num_steps) {
         throw std::runtime_error(msg.str());
     }
 
+    // Initial condition (Gaussian bump)
     int blocks = get_blocks(nx*nx*nx);
     init_u0<<<blocks, TPB>>>(d_u0, Lx, nx, A, x0, sigma_initial);
     CHECK_CUDA_KERNEL();
