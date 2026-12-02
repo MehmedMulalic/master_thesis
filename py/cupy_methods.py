@@ -152,9 +152,9 @@ def cupy_conjugate_gradient(args, kernel_start_event):
     with nvtx.annotate("CuPy-CG: Value Init"):
         # Laplacian representation with spacing h
         # -d^2u/dx^2 = -u[i-1] + 2u[i] - u[i+1], thus off-diagonals are -1 and diagonals are 2
-        h = 1.0 / (args.N + 1)
+        h         = 1.0 / (args.N + 1)
         main_diag = 2.0 * cp.ones(args.N, dtype=CG_TYPE_ALIAS)
-        off_diag = -1.0 * cp.ones(args.N - 1, dtype=CG_TYPE_ALIAS)
+        off_diag  = -1.0 * cp.ones(args.N - 1, dtype=CG_TYPE_ALIAS)
 
         # A = -d^2/dx^2; Au = -d^2u/dx^2
         A = sparse_diags([off_diag, main_diag, off_diag], offsets=[-1, 0, 1], format="csr")
@@ -186,7 +186,7 @@ def cupy_conjugate_gradient(args, kernel_start_event):
     residual = cp.linalg.norm(b - A@u) / cp.linalg.norm(b)
     if residual > 1e-4:
         print("")
-        print(f"Warning: Residual is {residual}, consider increasing maxiter or using float64")
+        print(f"Warning: Residual is {residual}, consider increasing maxiter")
 
     elapsed = cp.cuda.get_elapsed_time(start, end)
     total_sum = cp.sum(u).item()
@@ -220,7 +220,7 @@ def cupy_dcs(args, kernel_start_event):
 
         tpb = 256
         bpg = (n + tpb - 1) // tpb
-        seed_lo = seed & 0xFF_FF_FF_FF
+        seed_lo = seed & 0xFFFFFFFF
         seed_hi = seed >> 32
         fill((bpg,), (tpb,), (d_atoms, np.uint32(n), np.uint32(grid_size),
             np.uint32(seed_lo), np.uint32(seed_hi)))
@@ -359,9 +359,7 @@ def cupy_spmv(args, kernel_start_event):
 
     from cupyx.scipy.sparse import diags, identity, kron
 
-    print("")
-    print(f"Grid size             :    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
-    print(f"Number of iterations  :    {args.iterations:,}\n")
+    print(f"\nGrid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]\n")
 
     def init_sparse_laplacian_array(n, dx):
         lower  = cp.ones(n-1, dtype=TYPE_ALIAS)
