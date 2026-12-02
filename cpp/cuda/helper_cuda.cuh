@@ -58,11 +58,11 @@
 #endif
 
 __global__ void dcs_kernel(float* atoms, float* result, uint32_t particle_count, uint32_t grid_size) {
-    int tid = threadIdx.x + blockIdx.x * blockDim.x;
+    int idx = threadIdx.x + blockIdx.x * blockDim.x;
     int total = grid_size * grid_size * grid_size;
     int stride = blockDim.x * gridDim.x;
 
-    for (int i = tid; i < total; i += stride) {
+    for (int i = idx; i < total; i += stride) {
         float gx = (float)(i % grid_size);
         float gy = (float)((i / grid_size) % grid_size);
         float gz = (float)(i / (grid_size*grid_size));
@@ -85,16 +85,16 @@ __global__ void dcs_kernel(float* atoms, float* result, uint32_t particle_count,
 __global__ void dct_phase_correction(const cufftComplex* __restrict__ X,
                                      cufftReal* __restrict__ C,
                                      int N, int stride, int elementCount) {
-    int tid = threadIdx.x + blockIdx.x * blockDim.x;
-    if (tid >= elementCount) return;
+    int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    if (idx >= elementCount) return;
 
-    int k = (tid / stride) % N;
+    int k = (idx / stride) % N;
 
     float s, c;
     sincospif(k / (2.0f*N), &s, &c);
 
     cufftComplex x = X[k];
-    C[tid] = 2.0f * (x.x * c + x.y * s);
+    C[idx] = 2.0f * (x.x * c + x.y * s);
 }
 
 __global__ void dot_kernel(const float* x, const float* y, float* out, int n) {
@@ -121,26 +121,26 @@ __global__ void dot_kernel(const float* x, const float* y, float* out, int n) {
 }
 
 __global__ void fill_atoms(float* atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint32_t k1) {
-    int tid = threadIdx.x + blockIdx.x * blockDim.x;
-    if (tid >= n) return;
+    int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    if (idx >= n) return;
 
-    atom_t a = philox_atom(tid, grid_size, k0, k1);
-    atoms[4*tid + 0] = a.x;
-    atoms[4*tid + 1] = a.y;
-    atoms[4*tid + 2] = a.z;
-    atoms[4*tid + 3] = a.q;
+    atom_t a = philox_atom(idx, grid_size, k0, k1);
+    atoms[4*idx + 0] = a.x;
+    atoms[4*idx + 1] = a.y;
+    atoms[4*idx + 2] = a.z;
+    atoms[4*idx + 3] = a.q;
 }
 
 __global__ void idct_calc_vk(const cufftReal* __restrict__ C,
                              cufftComplex* __restrict__ V,
                              int N, int stride, int elementCount) {
-    int tid = threadIdx.x + blockIdx.x * blockDim.x;
-    if (tid >= elementCount) return;
+    int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    if (idx >= elementCount) return;
 
-    int k = (tid / stride) % N;
-    int base = tid - (k * stride);
+    int k = (idx / stride) % N;
+    int base = idx - (k * stride);
 
-    float a = C[tid]; // C[k]
+    float a = C[idx]; // C[k]
     float b = (k == 0) ? 0.0 : C[base + (N - k)*stride]; // C[k]_mirrored
     
     float s, c;
@@ -148,7 +148,7 @@ __global__ void idct_calc_vk(const cufftReal* __restrict__ C,
 
     // theta = kpi / 2N
     // 0.5 * e^{1j * theta} * (a - 1j * b)
-    V[tid] = make_cuFloatComplex(0.5 * (a*c + b*s),
+    V[idx] = make_cuFloatComplex(0.5 * (a*c + b*s),
                                  0.5 * (a*s - b*c));
 }
 
@@ -178,25 +178,25 @@ __global__ void init_u0(float* u0, float Lx, float nx, float A, float x0, float 
 __global__ void reordering_kernel(const cufftReal* __restrict__ x,
                                  cufftReal* __restrict__ v,
                                  int N, int stride, int elementCount) {
-    int tid = threadIdx.x + blockIdx.x * blockDim.x;
-    if (tid >= elementCount) return;
+    int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    if (idx >= elementCount) return;
     
-    // tid = x*12 + y*4 + z*1;
+    // idx = x*12 + y*4 + z*1;
     // n = y;
-    // base = tid - y*4 = x*12 + z;
-    int n    = (tid / stride) % N;
-    int base = tid - (n * stride);
+    // base = idx - y*4 = x*12 + z;
+    int n    = (idx / stride) % N;
+    int base = idx - (n * stride);
     int half = (N + 1) / 2;
 
     int src = (n < half) ? 2*n : 2*N - 2*n - 1;
 
-    v[tid] = x[base + src*stride];
+    v[idx] = x[base + src*stride];
 }
 
 __global__ void scaling_kernel(float* data, int element_count, float scale) {
-    int tid = threadIdx.x + blockIdx.x * blockDim.x;
+    int idx = threadIdx.x + blockIdx.x * blockDim.x;
     const int stride = blockDim.x * gridDim.x;
-    for (auto i = tid; i < element_count; i += stride) {
+    for (auto i = idx; i < element_count; i += stride) {
         data[i] *= scale;
     }
 }
@@ -225,15 +225,15 @@ __global__ void sum_kernel(float* data, float* result, uint32_t n) {
 __global__ void unreordering_kernel(const cufftReal* __restrict__ v,
                                     cufftReal* __restrict__ x,
                                     int N, int stride, int elementCount) {
-    int tid = threadIdx.x + blockIdx.x * blockDim.x;
-    if (tid >= elementCount) return;
+    int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    if (idx >= elementCount) return;
 
-    int n    = (tid / stride) % N;
-    int base = tid - (n * stride);
+    int n    = (idx / stride) % N;
+    int base = idx - (n * stride);
 
     int src = (n % 2 == 0) ? n/2 : N-1 - ((n-1) / 2);
 
-    x[tid] = v[base + src*stride];
+    x[idx] = v[base + src*stride];
 }
 
 
