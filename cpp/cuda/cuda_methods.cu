@@ -231,75 +231,114 @@ int cuda_spectral() {
  * Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
 */
 int cuda_spmv() {
-    const int64_t A_num_rows = 4;
-    const int64_t A_num_cols = 4;
-    const int64_t A_nnz = 9;
-    int   hA_indptr[]  = { 0, 3, 6, 8, 9 };
-    int   hA_indices[] = { 0, 2, 3, 1, 2, 3, 0, 1, 0 };
-    float hA_values[]  = { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f };
-    float hX[] = { 1.0f, 2.0f, 3.0f, 4.0f };
-    float hY[] = { 0.0f, 0.0f, 0.0f, 0.0f };
-    float alpha = 1.0f;
-    float beta  = 0.0f;
 
-    int *dA_indices, *dA_indptr;
-    float *dA_values, *dX, *dY;
-    CHECK_CUDA(cudaMalloc((void**) &dA_indptr, sizeof(int) * (A_num_rows+1)));
-    CHECK_CUDA(cudaMalloc((void**) &dA_indices, sizeof(int) * A_nnz));
-    CHECK_CUDA(cudaMalloc((void**) &dA_values, sizeof(float) * A_nnz));
-    CHECK_CUDA(cudaMalloc((void**) &dX, sizeof(float) * A_num_cols));
-    CHECK_CUDA(cudaMalloc((void**) &dY, sizeof(float) * A_num_rows));
+    // printf("\nGrid size             :    [%d, %d, %d]\n\n", args.grid_size, args.grid_size, args.grid_size);
 
-    CHECK_CUDA(cudaMemcpy(dA_indptr, hA_indptr, sizeof(int) * (A_num_rows+1), cudaMemcpyHostToDevice));
-    CHECK_CUDA(cudaMemcpy(dA_indices, hA_indices, sizeof(int) * A_nnz, cudaMemcpyHostToDevice));
-    CHECK_CUDA(cudaMemcpy(dA_values, hA_values, sizeof(float) * A_nnz, cudaMemcpyHostToDevice));
-    CHECK_CUDA(cudaMemcpy(dX, hX, sizeof(float) * A_num_cols, cudaMemcpyHostToDevice));
-    CHECK_CUDA(cudaMemcpy(dY, hY, sizeof(float) * A_num_rows, cudaMemcpyHostToDevice));
+    nvtxRangePushA("CUDA-SpMV: Value Init");
+        int nx = 16; //gridsize
+        int N = nx*nx*nx; 
+        int nnz = N + 6*nx*nx*(nx-1);
 
-    cusparseHandle_t     handle = NULL;
-    cusparseSpMatDescr_t matA;
-    cusparseDnVecDescr_t vecX, vecY;
-    void*  dBuffer    = NULL;
-    size_t bufferSize = 0;
-    
-    CHECK_CUSPARSE(cusparseCreate(&handle));
-    CHECK_CUSPARSE(cusparseCreateCsr(&matA, A_num_rows, A_num_cols, A_nnz,
-                                     dA_indptr, dA_indices, dA_values,
-                                     CUSPARSE_INDEX_32I, CUSPARSE_INDEX_32I,
-                                     CUSPARSE_INDEX_BASE_ZERO, CUDA_R_32F));
-    CHECK_CUSPARSE(cusparseCreateDnVec(&vecX, A_num_cols, dX, CUDA_R_32F));
-    CHECK_CUSPARSE(cusparseCreateDnVec(&vecY, A_num_rows, dY, CUDA_R_32F));
-    CHECK_CUSPARSE(cusparseSpMV_bufferSize(handle, CUSPARSE_OPERATION_NON_TRANSPOSE,
-                                           &alpha, matA, vecX, &beta, vecY, CUDA_R_32F,
-                                           CUSPARSE_SPMV_ALG_DEFAULT, &bufferSize));
-    
-                                           CHECK_CUDA(cudaMalloc(&dBuffer, bufferSize));
-    CHECK_CUSPARSE(cusparseSpMV(handle, CUSPARSE_OPERATION_NON_TRANSPOSE, &alpha, matA, vecX, &beta, vecY, CUDA_R_32F, CUSPARSE_SPMV_ALG_DEFAULT, dBuffer));
+        float dx;
+        int num_steps;
+        float* d_u0;
+        CHECK_CUDA(cudaMalloc(&d_u0, sizeof(float) * N));
+        init_heat_equation(d_u0, dx, num_steps);
+        
+        // CSR Init
+        int *d_csrCount, *d_csrRowOffsets, *d_csrColInd;
+        float* d_csrValues;
+        CHECK_CUDA(cudaMalloc(&d_csrCount, sizeof(int) * N));
+        CHECK_CUDA(cudaMalloc(&d_csrRowOffsets, sizeof(int) * (N+1)));
+        CHECK_CUDA(cudaMalloc(&d_csrColInd, sizeof(int) * nnz));
+        CHECK_CUDA(cudaMalloc(&d_csrValues, sizeof(float) * nnz));
 
-    CHECK_CUSPARSE(cusparseDestroySpMat(matA));
+        // Define CSR indptr, indices, data
+        int blocks = get_blocks(N);
+        count_nnz_kernel<<<blocks, TPB>>>(nx, d_csrCount);
+        CHECK_CUDA_KERNEL();
+
+        thrust::exclusive_scan(thrust::device, d_csrCount, d_csrCount + N, d_csrRowOffsets);
+        cudaMemcpy(d_csrRowOffsets + N, &nnz, sizeof(int), cudaMemcpyHostToDevice);
+
+        // M = I + (ALPHA * DT * L)
+        fill_csr_kernel<<<blocks, TPB>>>(nx, dx, ALPHA, DT, d_csrRowOffsets, d_csrColInd, d_csrValues);
+        CHECK_CUDA_KERNEL();
+
+        cusparseHandle_t handle = NULL;
+        CHECK_CUSPARSE(cusparseCreate(&handle));
+
+        cusparseSpMatDescr_t matM;
+        CHECK_CUSPARSE(cusparseCreateCsr(
+            &matM, N, N, nnz,
+            d_csrRowOffsets, d_csrColInd, d_csrValues,
+            CUSPARSE_INDEX_32I, CUSPARSE_INDEX_32I,
+            CUSPARSE_INDEX_BASE_ZERO, CUDA_R_32F
+        ));
+        
+        // y = alpha*M*x + beta*y
+        // This becomes y = M @ u0
+        float alpha = 1.0f, beta = 0.0f;
+        float *d_inX = d_u0, *d_outY;
+        CHECK_CUDA(cudaMalloc(&d_outY, sizeof(float) * N));
+
+        cusparseDnVecDescr_t vecX;
+        cusparseDnVecDescr_t vecY;
+        CHECK_CUSPARSE(cusparseCreateDnVec(&vecX, N, d_inX, CUDA_R_32F));
+        CHECK_CUSPARSE(cusparseCreateDnVec(&vecY, N, d_outY, CUDA_R_32F));
+
+        size_t bufferSize = 0;
+        CHECK_CUSPARSE(cusparseSpMV_bufferSize(handle, CUSPARSE_OPERATION_NON_TRANSPOSE,
+            &alpha, matM, vecX, &beta, vecY, CUDA_R_32F,
+            CUSPARSE_SPMV_ALG_DEFAULT, &bufferSize
+        ));
+
+        void* dBuffer = NULL;
+        if (bufferSize > 0)
+            CHECK_CUDA(cudaMalloc(&dBuffer, bufferSize));
+    nvtxRangePop();
+
+    nvtxRangePushA("CUDA-SpMV: Warm-Up Kernel");
+        CHECK_CUSPARSE(cusparseSpMV(
+            handle, CUSPARSE_OPERATION_NON_TRANSPOSE,
+            &alpha, matM, vecX, &beta, vecY, CUDA_R_32F,
+            CUSPARSE_SPMV_ALG_DEFAULT, dBuffer
+        ));
+    nvtxRangePop();
+
+    nvtxRangePushA("CUDA-SpMV: Main Kernel");
+        for (int i = 0; i < num_steps; ++i) {
+            CHECK_CUSPARSE(cusparseSpMV(
+                handle, CUSPARSE_OPERATION_NON_TRANSPOSE,
+                &alpha, matM, vecX, &beta, vecY, CUDA_R_32F,
+                CUSPARSE_SPMV_ALG_DEFAULT, dBuffer
+            ));
+
+            // input, output = output, input
+            float* temp = d_inX;
+            d_inX = d_outY;
+            d_outY = temp;
+
+            CHECK_CUSPARSE(cusparseDnVecSetValues(vecX, d_inX));
+            CHECK_CUSPARSE(cusparseDnVecSetValues(vecY, d_outY));
+        }
+    nvtxRangePop();
+
+    float *d_sumResult;
+    CHECK_CUDA(cudaMalloc(&d_sumResult, sizeof(float)));
+    print_sum(d_inX, d_sumResult, N);
+
+    CHECK_CUSPARSE(cusparseDestroySpMat(matM));
     CHECK_CUSPARSE(cusparseDestroyDnVec(vecX));
     CHECK_CUSPARSE(cusparseDestroyDnVec(vecY));
     CHECK_CUSPARSE(cusparseDestroy(handle));
-
-    CHECK_CUDA(cudaMemcpy(hY, dY, sizeof(float) * A_num_rows, cudaMemcpyDeviceToHost));
-    int correct = 1;
-    float sum = 0.0f;
-    for (int i = 0; i < A_num_rows; ++i) {
-        sum += static_cast<float>(hY[i]);
-    }
-    if (sum != 98.0) correct = 0;
-    if (correct) {
-        printf("SpMv test PASSED\n");
-    } else {
-        printf("SpMv test FAILED: sum = %f\n", sum);
-    }
-
-    CHECK_CUDA(cudaFree(dBuffer));
-    CHECK_CUDA(cudaFree(dY));
-    CHECK_CUDA(cudaFree(dX));
-    CHECK_CUDA(cudaFree(dA_values));
-    CHECK_CUDA(cudaFree(dA_indptr));
-    CHECK_CUDA(cudaFree(dA_indices));
+    CHECK_CUDA(cudaFree(d_outY));
+    CHECK_CUDA(cudaFree(d_inX));
+    CHECK_CUDA(cudaFree(d_csrCount));
+    CHECK_CUDA(cudaFree(d_csrRowOffsets));
+    CHECK_CUDA(cudaFree(d_csrColInd));
+    CHECK_CUDA(cudaFree(d_csrValues));
+    if (dBuffer) CHECK_CUDA(cudaFree(dBuffer));
     return 0;
 }
 
@@ -318,6 +357,6 @@ int cuda_stencil() {
 }
 
 int main() {
-    cuda_dcs();
+    cuda_spmv();
     return EXIT_SUCCESS;
 }
