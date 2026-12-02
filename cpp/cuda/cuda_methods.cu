@@ -9,11 +9,47 @@
 
 #include "helper_cuda.cuh"
 #include <cuda_runtime.h>
+#include <cub/cub.cuh>
+#include <nvtx3/nvToolsExt.h>
 #include <cusparse.h>
 #include <cufft.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdexcept>
+#include <sstream>
 #include <vector>
+#include <cmath>
+
+int get_blocks(int size) {
+    return (size + TPB - 1) / TPB;
+}
+
+void init_heat_equation(float* d_u0, float &dx, int &num_steps) {
+    float A = 100.0f;
+    float sigma_initial = 0.2f;
+
+    float x0 = 0.5f;
+    float Lx = 1.0f;
+    int nx = 16; //args.gridsize
+
+    dx = Lx / (nx-1);
+    int t = round(60 * 5); //args.tfinal
+    num_steps = round(t / DT);
+
+    printf("Simulation duration: %d seconds\n\n", t);
+
+    // Stability
+    float r = ALPHA * DT / (dx*dx);
+    if (r > 1/6 && true) { //stability
+        std::ostringstream msg;
+        msg << "Unstable simulation; must be below 0.167. Current r: " << r;
+        throw std::runtime_error(msg.str());
+    }
+
+    int blocks = get_blocks(nx*nx*nx);
+    init_u0<<<blocks, TPB>>>(d_u0, Lx, nx, A, x0, sigma_initial);
+    CHECK_CUDA_KERNEL();
+}
 
 int cuda_monte_carlo() {
     return 0;
