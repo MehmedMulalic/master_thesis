@@ -11,7 +11,11 @@
 #pragma once
 
 #define TPB 256
-#define K_E 8.987551786214e9
+#define TPB_3D (4, 8, 8)
+
+#define K_E   8.987551786214e9f    // https://en.wikipedia.org/wiki/Coulomb%27s_law
+#define ALPHA 1.6563e-4f           // Thermal diffusivity of pure silver (99.9%) (m^2/s)
+#define DT    0.0003f              // Time step (s)
 
 // Checks whether the last queued kernel returned any errors
 #define CHECK_CUDA_KERNEL()                                                    \
@@ -146,6 +150,29 @@ __global__ void idct_calc_vk(const cufftReal* __restrict__ C,
     // 0.5 * e^{1j * theta} * (a - 1j * b)
     V[tid] = make_cuFloatComplex(0.5 * (a*c + b*s),
                                  0.5 * (a*s - b*c));
+}
+
+__global__ void init_u0(float* u0, float Lx, float nx, float A, float x0, float sigma_initial) {
+    int i = threadIdx.x + blockIdx.x * blockDim.x;
+    int j = threadIdx.y + blockIdx.y * blockDim.y;
+    int k = threadIdx.z + blockIdx.z * blockDim.z;
+
+    if (i >= nx || j >= nx || k >= nx) return;
+    
+    float delta = Lx / (nx-1);
+    float x = i * delta;
+    float y = j * delta;
+    float z = k * delta;
+
+    float dx = x - x0;
+    float dy = y - x0;
+    float dz = z - x0;
+
+    int idx = i * (nx*nx) + j * nx + k;
+    u0[idx] = A * expf(
+        -(dx*dx + dy*dy + dz*dz) /
+        (2.0f * sigma_initial * sigma_initial)
+    );
 }
 
 __global__ void reordering_kernel(const cufftReal* __restrict__ x,
