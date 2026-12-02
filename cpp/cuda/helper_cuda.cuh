@@ -21,8 +21,10 @@
 #define CHECK_CUDA_KERNEL()                                                    \
 {                                                                              \
     cudaError_t err = cudaGetLastError();                                      \
-    if (err != cudaSuccess)                                                    \
-    printf("Launch error: %s\n", cudaGetErrorString(err));                     \
+    if (err != cudaSuccess) {                                                  \
+        printf("Launch error: %s\n", cudaGetErrorString(err));                 \
+        return EXIT_FAILURE;                                                   \
+    }                                                                          \
 }                                                                              \
 
 #define CHECK_CUDA(func)                                                       \
