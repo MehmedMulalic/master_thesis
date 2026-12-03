@@ -28,73 +28,95 @@ static const std::unordered_map<std::string, WorkloadFn> workload_func_map = {
     {"stencil",         sycl_stencil},
 };
 
-static const std::unordered_map<std::string, std::string> workload_map = {
-    {"mc",              "Monte Carlo"},
-    {"cg",              "Conjugate Gradient"},
-    {"dcs",             "Direct Coulomb Summation"},
-    {"spectral",        "Spectral"},
-    {"spmv",            "Sparse Matrix-Vector Multiplication"},
-    {"stencil",         "Stencil"}
+static const std::unordered_map<std::string, std::string> num_method_map = {
+    {"mc"        , "Monte Carlo"},
+    {"cg"        , "Conjugate Gradient"},
+    {"dcs"       , "Direct Coulomb Summation"},
+    {"spectral"  , "Spectral"},
+    {"spmv"      , "Sparse Matrix-Vector Multiplication"},
+    {"stencil"   , "Stencil"}
 };
 
 ParsedArgs parse_args(int argc, char** argv) {
-    CLI::App app{""};
+    CLI::App parser{""};
     ParsedArgs args;
 
-    app.add_option("--workload", args.workload,
-                    "Numerical method to calculate: "
-                    "Monte Carlo, Conjugate Gradient, Direct Coulomb Simulation, "
-                    "Spectral, Sparse Matrix Vector, Stencil.")
-        ->required()
-        ->check(CLI::IsMember({"mc", "cg", "dcs", "spectral", "spmv", "stencil"}));
+    parser.add_option(
+        "--framework", args.framework,
+        "Computational framework to use."
+    )
+    ->required()
+    ->check(CLI::IsMember({"cuda", "sycl"}));
 
-    app.add_option(
+    parser.add_option(
+        "--workload", args.workload,
+        "Numerical method to calculate: "
+        "Monte Carlo, Conjugate Gradient, Direct Coulomb Simulation, "
+        "Spectral, Sparse Matrix Vector, Stencil."
+    )
+    ->required()
+    ->check(CLI::IsMember({"mc", "cg", "dcs", "spectral", "spmv", "stencil"}));
+
+    // Workload specific arguments
+
+    // Monte Carlo
+    parser.add_option(
         "--N", args.N,
-        "Problem size N for the Monte Carlo integration. Default is 100."
+        "Problem size N for the Monte Carlo integration. Default is 100." //TODO: this needs to change
     );
 
-    app.add_option(
+    parser.add_option(
         "--d", args.d,
-        "Dimension d for the Monte Carlo integration. Default is 10."
+        "Dimension d for the Monte Carlo integration. Default is 50."
     );
 
-    app.add_option(
+    parser.add_option(
         "--bound", args.bound,
         "Domain bound used for volume for Monte Carlo. Default value is 6.0, "
         "accurate enough for double-point floating values."
     );
 
-    app.add_option(
+    // Conjugate Gradient
+    parser.add_option(
         "--maxiter", args.maxiter,
         "Maximum number of iterations for the Conjugate Gradient. "
-        "Default is 1000."
+        "Default is 5,000."
     );
 
-    app.add_option(
+    parser.add_option(
         "--tol", args.tol,
         "Convergence tolerance for the Conjugate Gradient. Default is 1e-10."
     );
 
-    app.add_option(
+    // DCS
+    parser.add_option(
         "--particle-count", args.particle_count,
-        "Amount of particles for the DCS. Default is 100."
+        "Amount of particles for the DCS. Default is 5,000."
     );
 
-    app.add_option(
+    // Heat Equation
+    parser.add_option(
         "--grid-size", args.grid_size,
         "Number of grid points along each spatial dimension needed to solve the Heat Equation."
-    )->required();
+    );
 
-    app.add_option(
+    parser.add_option(
         "--iterations", args.iterations,
         "Amount of iterations for Sparse Matrix-Vector Multiplication. "
         "Default is 200."
     );
 
     try {
-        app.parse(argc, argv);
+        parser.parse(argc, argv);
     } catch (const CLI::ParseError &e) {
-        std::exit(app.exit(e));
+        std::exit(parser.exit(e));
+    }
+
+    if (args.workload == "dcs" || args.workload == "spectral" || args.workload == "stencil") {
+        if (args.grid_size <= 0) {
+            std::cerr << "Grid size must be a positive integer\n";
+            std::exit(1);
+        }
     }
 
     return args;
