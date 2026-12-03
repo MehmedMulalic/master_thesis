@@ -28,7 +28,10 @@ int get_blocks(int size) {
 }
 
 // Performs sum reduction on the device and copies the result to the host.
-float get_sum(float *d_in, float *d_out, int n) {
+float get_sum(float *d_in, int n) {
+    float *d_out;
+    CHECK_CUDA(cudaMalloc(&d_out, sizeof(float)));
+    
     float *d_temp_storage = nullptr;
     size_t temp_storage_bytes = 0;
     CHECK_CUDA(cub::DeviceReduce::Sum(d_temp_storage, temp_storage_bytes, d_in, d_out, n));
@@ -40,6 +43,7 @@ float get_sum(float *d_in, float *d_out, int n) {
     cudaMemcpy(&result, d_out, sizeof(float), cudaMemcpyDeviceToHost);
     
     CHECK_CUDA(cudaFree(d_temp_storage));
+    CHECK_CUDA(cudaFree(d_out));
     return result;
 }
 
@@ -112,11 +116,9 @@ int cuda_dcs(const ParsedArgs &args) {
         uint32_t k0 = args.seed & 0xFFFFFFFF;
         uint32_t k1 = args.seed >> 32;
 
-        float *d_atoms, *d_results, *d_sum;
+        float *d_atoms, *d_results;
         CHECK_CUDA(cudaMalloc(&d_atoms,   sizeof(float) * 4 * args.particle_count));
         CHECK_CUDA(cudaMalloc(&d_results, sizeof(float) * result_size));
-        CHECK_CUDA(cudaMalloc(&d_sum,     sizeof(float)));
-        CHECK_CUDA(cudaMemset( d_sum, 0, sizeof(float)));
 
         fill_atoms<<<atom_blocks, TPB>>>(d_atoms, args.particle_count, args.grid_size, k0, k1);
         CHECK_CUDA_KERNEL();
@@ -132,12 +134,10 @@ int cuda_dcs(const ParsedArgs &args) {
         CHECK_CUDA_KERNEL();
     nvtxRangePop();
     
-    float h_sum = get_sum(d_results, d_sum, result_size);
-    
     cudaFree(d_atoms);
     cudaFree(d_results);
-    cudaFree(d_sum);
 
+    float h_sum = get_sum(d_results, result_size);
     return h_sum;
 }
 
@@ -354,10 +354,6 @@ int cuda_spmv(const ParsedArgs &args) {
         }
     nvtxRangePop();
 
-    float *d_sumResult;
-    CHECK_CUDA(cudaMalloc(&d_sumResult, sizeof(float)));
-    float result = get_sum(d_inX, d_sumResult, N);
-
     CHECK_CUSPARSE(cusparseDestroySpMat(matM));
     CHECK_CUSPARSE(cusparseDestroyDnVec(vecX));
     CHECK_CUSPARSE(cusparseDestroyDnVec(vecY));
@@ -369,7 +365,8 @@ int cuda_spmv(const ParsedArgs &args) {
     CHECK_CUDA(cudaFree(d_csrColInd));
     CHECK_CUDA(cudaFree(d_csrValues));
     if (dBuffer) CHECK_CUDA(cudaFree(dBuffer));
-
+    
+    float result = get_sum(d_inX, N);
     return result;
 }
 
