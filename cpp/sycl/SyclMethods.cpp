@@ -25,47 +25,129 @@ inline float next_float(std::uint64_t x) {
     return static_cast<float>(x >> 40) * (1.0f / 16777216.0f);
 }
 
-float mc_kernel(sycl::queue& q, std::uint64_t seed, std::size_t N,
-                std::size_t d, float bound, double* kernel_ms) {
-    float* sum = sycl::malloc_device<float>(1, q);
+void spmv(sycl::queue& q, std::size_t N, const CSR& A, const float* x, float* y) {
+    q.parallel_for(sycl::range<1>(N), [=](sycl::id<1> id) {
+        int i = id[0];
+        float sum = 0.0f;
+        for (int k = A.row_ptr[i]; k < A.row_ptr[i+1]; ++k)
+            sum += A.val[k] * x[A.col[k]];
+        
+        y[i] = sum;
+    });
+}
 
-    sycl::event ev = q.submit([&](sycl::handler& h) {
+float dot(sycl::queue& q, std::size_t N, const float* A, const float* B) {
+    float* device_output = sycl::malloc_device<float>(1, q);
+
+    q.submit([&](sycl::handler& h) {
         auto reduction = sycl::reduction(
-            sum, sycl::plus<float>(),
+            device_output, sycl::plus<float>(),
             sycl::property::reduction::initialize_to_identity{}
         );
-        
+
         h.parallel_for(
             sycl::range<1>(N), reduction,
             [=](sycl::id<1> id, auto& reducer) {
-                std::uint64_t state = splitmix64(seed + id[0] * 0x9E3779B97F4A7C15ULL);
-
-                float sq_norm = 0.0f;
-                for (std::size_t i = 0; i < d; ++i) {
-                    state = splitmix64(state);
-                    float u = next_float(state);
-                    float v = -bound + 2.0f * bound * u;
-                    sq_norm += v * v;
-                }
-
-                acc += sycl::exp(-sq_norm);
+                reducer += A[id] * B[id];
             }
         );
     });
-    ev.wait();
 
-    auto t_start = ev.get_profiling_info<sycl::info::event_profiling::command_start>();
-    auto t_end = ev.get_profiling_info<sycl::info::event_profiling::command_end>();
-    *kernel_ms = static_cast<double>(t_end - t_start) * 1e-6;
+    float output;
+    q.memcpy(&output, device_output, sizeof(float)).wait();
 
-    float host_sum = 0.0f;
-    q.memcpy(&host_sum, sum, sizeof(float)).wait();
-    sycl::free(sum, q);
-
-    float mean = host_sum / static_cast<float>(N);
-    float volume = std::pow(2.0f * bound, static_cast<float>(d));
-    return volume * mean;
+    sycl::free(device_output, q);
+    return output;
 }
+
+void axpy(sycl::queue& q, std::size_t N, float alpha, const float* X, float* y) {
+    q.parallel_for(sycl::range<1>(N), [=](sycl::id<1> id) {
+        y[id] += alpha * X[id];
+    });
+}
+
+int cg(sycl::queue& q, int maxiter) {
+    // int it = 0;
+
+    // for (; it < maxiter; ++it) {
+    //         spmv(q, A, p, Ap);
+    //         axpy(q, n, alpha, p, x); // x += alpha * p
+    //         axpy(q, n, -alpha, Ap, r); // r -= alpha * Ap
+    // }
+
+    /*
+    r = b - A@x
+    if prec is not None:
+        u = prec@r
+    else:
+        u = r.copy()
+    p = u.copy()
+    ru = (r.T) @ u
+
+    for k in range(maxit):
+        res = rel_residual_norm_iter(A, x, b)
+        rel_res_vec.append(res)
+        if res < tol:
+            break
+
+        Ap = A@p
+        alpha = ru / (p.T @ Ap)
+        x = x + alpha*p
+        r = r - alpha*Ap
+
+        u = prec@r if prec is not None else r.copy()
+        ru_new = (r.T) @ u
+        beta = ru_new / ru
+        p = u + beta*p
+        
+        ru = ru_new
+        iterations += 1
+    */
+
+    return 0;
+}
+
+// float mc_kernel(sycl::queue& q, std::uint64_t seed, std::size_t N,
+//                 std::size_t d, float bound, double* kernel_ms) {
+//     float* sum = sycl::malloc_device<float>(1, q);
+
+//     sycl::event ev = q.submit([&](sycl::handler& h) {
+//         auto reduction = sycl::reduction(
+//             sum, sycl::plus<float>(),
+//             sycl::property::reduction::initialize_to_identity{}
+//         );
+        
+//         h.parallel_for(
+//             sycl::range<1>(N), reduction,
+//             [=](sycl::id<1> id, auto& reducer) {
+//                 std::uint64_t state = splitmix64(seed + id[0] * 0x9E3779B97F4A7C15ULL);
+
+//                 float sq_norm = 0.0f;
+//                 for (std::size_t i = 0; i < d; ++i) {
+//                     state = splitmix64(state);
+//                     float u = next_float(state);
+//                     float v = -bound + 2.0f * bound * u;
+//                     sq_norm += v * v;
+//                 }
+
+//                 acc += sycl::exp(-sq_norm);
+//             }
+//         );
+//     });
+//     ev.wait();
+
+//     auto t_start = ev.get_profiling_info<sycl::info::event_profiling::command_start>();
+//     auto t_end = ev.get_profiling_info<sycl::info::event_profiling::command_end>();
+//     *kernel_ms = static_cast<double>(t_end - t_start) * 1e-6;
+
+//     float host_sum = 0.0f;
+//     q.memcpy(&host_sum, sum, sizeof(float)).wait();
+//     sycl::free(sum, q);
+
+//     float mean = host_sum / static_cast<float>(N);
+//     float volume = std::pow(2.0f * bound, static_cast<float>(d));
+//     return volume * mean;
+// }
 
 /*
 * Monte Carlo integration of the Gaussian integral.
@@ -76,38 +158,38 @@ float mc_kernel(sycl::queue& q, std::uint64_t seed, std::size_t N,
 * 4. MC estimator
 */
 int sycl_monte_carlo(const ParsedArgs& args) {
-    std::cout << "\nProblem size N:     " << args.N;
-    std::cout << "Dimension d:        " << args.d;
+    // std::cout << "\nProblem size N:     " << args.N;
+    // std::cout << "Dimension d:        " << args.d;
 
-    sycl::queue q{
-        sycl::gpu_selector_v,
-        sycl::property_list{sycl::property::queue::enable_profiling{}}
-    };
+    // sycl::queue q{
+    //     sycl::gpu_selector_v,
+    //     sycl::property_list{sycl::property::queue::enable_profiling{}}
+    // };
 
-    int err = gpu_selector(q);
-    if (err) {
-        std::exit(EXIT_FAILURE);
-    }
+    // int err = gpu_selector(q);
+    // if (err) {
+    //     std::exit(EXIT_FAILURE);
+    // }
 
-    double warmup_ms = 0.0;
-    (void)mc_kernel(q, 42, args.N, args.d, args.bound, &warmup_ms);
-    q.wait();
+    // double warmup_ms = 0.0;
+    // (void)mc_kernel(q, 42, args.N, args.d, args.bound, &warmup_ms);
+    // q.wait();
 
-    double kernel_ms = 0.0;
-    auto start = std::chrono::steady_clock::now();
-    float I_estimate = mc_kernel(q, 42, args.N, args.d, args.bound, &kernel_ms);
-    auto end = std::chrono::steady_clock::now();
+    // double kernel_ms = 0.0;
+    // auto start = std::chrono::steady_clock::now();
+    // float I_estimate = mc_kernel(q, 42, args.N, args.d, args.bound, &kernel_ms);
+    // auto end = std::chrono::steady_clock::now();
 
-    double framework_ms = std::chrono::duration<double, std::milli>(end - start).count();
+    // double framework_ms = std::chrono::duration<double, std::milli>(end - start).count();
 
-    std::printf("Estimate:          %.6f\n", I_estimate);
-    std::printf("Kernel time:       %.6f ms\n", kernel_ms);
-    std::printf("Framework time:    %.6f ms\n", framework_ms);
+    // std::printf("Estimate:          %.6f\n", I_estimate);
+    // std::printf("Kernel time:       %.6f ms\n", kernel_ms);
+    // std::printf("Framework time:    %.6f ms\n", framework_ms);
     return 0;
 }
 
 float cg_kernel() {
-
+    return 0;
 }
 
 /*
@@ -118,33 +200,33 @@ float cg_kernel() {
 * 3. Iterate until convergence
 */
 int sycl_conjugate_gradient(const ParsedArgs& args) {
-    std::cout << "\nProblem size N:           " << args.N;
-    std::cout << "Maximum iteration count:  " << args.maxiter;
+    // std::cout << "\nProblem size N:           " << args.N;
+    // std::cout << "Maximum iteration count:  " << args.maxiter;
 
-    sycl::queue q{
-        sycl::gpu_selector_v,
-        sycl::property_list{sycl::property::queue::enable_profiling{}}
-    };
+    // sycl::queue q{
+    //     sycl::gpu_selector_v,
+    //     sycl::property_list{sycl::property::queue::enable_profiling{}}
+    // };
 
-    int err = gpu_selector(q);
-    if (err) {
-        std::exit(EXIT_FAILURE);
-    }
+    // int err = gpu_selector(q);
+    // if (err) {
+    //     std::exit(EXIT_FAILURE);
+    // }
 
-    double warmup_ms = 0.0;
-    (void)cg_kernel();
-    q.wait();
+    // double warmup_ms = 0.0;
+    // (void)cg_kernel();
+    // q.wait();
 
-    double kernel_ms = 0.0;
-    auto start = std::chrono::steady_clock::now();
-    float x = cg_kernel();
-    auto end = std::chrono::steady_clock::now();
+    // double kernel_ms = 0.0;
+    // auto start = std::chrono::steady_clock::now();
+    // float x = cg_kernel();
+    // auto end = std::chrono::steady_clock::now();
 
-    double framework_ms = std::chrono::duration<double, std::milli>(end - start).count();
+    // double framework_ms = std::chrono::duration<double, std::milli>(end - start).count();
 
-    std::printf("Estimate:          %.6f\n", x);
-    std::printf("Kernel time:       %.6f ms\n", kernel_ms);
-    std::printf("Framework time:    %.6f ms\n", framework_ms);
+    // std::printf("Estimate:          %.6f\n", x);
+    // std::printf("Kernel time:       %.6f ms\n", kernel_ms);
+    // std::printf("Framework time:    %.6f ms\n", framework_ms);
     return 0;
 
 
@@ -212,33 +294,33 @@ float dcs_kernel() {}
 * 2. Calculate U = k_e * (Ei qi/ri)
 */
 int sycl_dcs(const ParsedArgs& args) {
-    std::printf("\nGrid size:              [%d, %d, %d]\n", args.grid_size, args.grid_size, args.grid_size);
-    std::printf("Amount of particles:    %d\n", args.particle_count);
+    // std::printf("\nGrid size:              [%d, %d, %d]\n", args.grid_size, args.grid_size, args.grid_size);
+    // std::printf("Amount of particles:    %d\n", args.particle_count);
 
-    sycl::queue q{
-        sycl::gpu_selector_v,
-        sycl::property_list{sycl::property::queue::enable_profiling{}}
-    };
+    // sycl::queue q{
+    //     sycl::gpu_selector_v,
+    //     sycl::property_list{sycl::property::queue::enable_profiling{}}
+    // };
 
-    int err = gpu_selector(q);
-    if (err) {
-        std::exit(EXIT_FAILURE);
-    }
+    // int err = gpu_selector(q);
+    // if (err) {
+    //     std::exit(EXIT_FAILURE);
+    // }
 
-    double warmup_ms = 0.0;
-    (void)dcs_kernel();
-    q.wait();
+    // double warmup_ms = 0.0;
+    // (void)dcs_kernel();
+    // q.wait();
 
-    double kernel_ms = 0.0;
-    auto start = std::chrono::steady_clock::now();
-    float q = dcs_kernel();
-    auto end = std::chrono::steady_clock::now();
+    // double kernel_ms = 0.0;
+    // auto start = std::chrono::steady_clock::now();
+    // float q = dcs_kernel();
+    // auto end = std::chrono::steady_clock::now();
 
-    double framework_ms = std::chrono::duration<double, std::milli>(end - start).count();
+    // double framework_ms = std::chrono::duration<double, std::milli>(end - start).count();
 
-    std::printf("Estimate:          %.6f\n", q);
-    std::printf("Kernel time:       %.6f ms\n", kernel_ms);
-    std::printf("Framework time:    %.6f ms\n", framework_ms);
+    // std::printf("Estimate:          %.6f\n", q);
+    // std::printf("Kernel time:       %.6f ms\n", kernel_ms);
+    // std::printf("Framework time:    %.6f ms\n", framework_ms);
     return 0;
 }
 
@@ -247,67 +329,67 @@ float spectral_kernel() {}
 /*
 */
 int sycl_spectral(const ParsedArgs& args) {
-    std::printf("\nGrid size:          [%d, %d, %d]", args.grid_size, args.grid_size, args.grid_size);
+    // std::printf("\nGrid size:          [%d, %d, %d]", args.grid_size, args.grid_size, args.grid_size);
 
-    sycl::queue q{
-        sycl::gpu_selector_v,
-        sycl::property_list{sycl::property::queue::enable_profiling{}}
-    };
+    // sycl::queue q{
+    //     sycl::gpu_selector_v,
+    //     sycl::property_list{sycl::property::queue::enable_profiling{}}
+    // };
 
-    int err = gpu_selector(q);
-    if (err) {
-        std::exit(EXIT_FAILURE);
-    }
+    // int err = gpu_selector(q);
+    // if (err) {
+    //     std::exit(EXIT_FAILURE);
+    // }
 
-    double warmup_ms = 0.0;
-    (void)spectral_kernel();
-    q.wait();
+    // double warmup_ms = 0.0;
+    // (void)spectral_kernel();
+    // q.wait();
 
-    double kernel_ms = 0.0;
-    auto start = std::chrono::steady_clock::now();
-    float u = spectral_kernel();
-    auto end = std::chrono::steady_clock::now();
+    // double kernel_ms = 0.0;
+    // auto start = std::chrono::steady_clock::now();
+    // float u = spectral_kernel();
+    // auto end = std::chrono::steady_clock::now();
 
-    double framework_ms = std::chrono::duration<double, std::milli>(end - start).count();
+    // double framework_ms = std::chrono::duration<double, std::milli>(end - start).count();
 
-    std::printf("Estimate:          %.6f\n", u);
-    std::printf("Kernel time:       %.6f ms\n", kernel_ms);
-    std::printf("Framework time:    %.6f ms\n", framework_ms);
+    // std::printf("Estimate:          %.6f\n", u);
+    // std::printf("Kernel time:       %.6f ms\n", kernel_ms);
+    // std::printf("Framework time:    %.6f ms\n", framework_ms);
     
     return 0;
 }
 
 float spmv_kernel(sycl::queue& q, std::size_t N, double* kernel_ms) {
-    float* sum = sycl::malloc_device<float>(1, q);
+    // float* sum = sycl::malloc_device<float>(1, q);
     
-    sycl::event ev1 = q.submit([&](sycl::handler& h) {
-        auto reduction = sycl::reduction(
-            sum, sycl::plus<float>(),
-            sycl::property::reduction::initialize_to_identity{}
-        );
+    // sycl::event ev1 = q.submit([&](sycl::handler& h) {
+    //     auto reduction = sycl::reduction(
+    //         sum, sycl::plus<float>(),
+    //         sycl::property::reduction::initialize_to_identity{}
+    //     );
 
-        h.parallel_for(
-            sycl::range<1>(N), reduction,
-            [=](sycl::id<1> id, auto& reducer) {
-                //
-        });
-    });
+    //     h.parallel_for(
+    //         sycl::range<1>(N), reduction,
+    //         [=](sycl::id<1> id, auto& reducer) {
+    //             //
+    //     });
+    // });
 
 
-    sycl::event ev2 = q.submit([&](sycl::handler h) {
-        h.depends_on(ev1);
+    // sycl::event ev2 = q.submit([&](sycl::handler h) {
+    //     h.depends_on(ev1);
 
-        h.parallel_for(sycl::range<1>(N), [=]() {
+    //     h.parallel_for(sycl::range<1>(N), [=]() {
 
-        });
-    });
-    ev2.wait();
+    //     });
+    // });
+    // ev2.wait();
 
-    auto t_start = ev2.get_profiling_info<sycl::info::event_profiling::command_start>();
-    auto t_end = ev2.get_profiling_info<sycl::info::event_profiling::command_end>();
-    *kernel_ms = static_cast<double>(t_end - t_start) * 1e-6;
+    // auto t_start = ev2.get_profiling_info<sycl::info::event_profiling::command_start>();
+    // auto t_end = ev2.get_profiling_info<sycl::info::event_profiling::command_end>();
+    // *kernel_ms = static_cast<double>(t_end - t_start) * 1e-6;
 
-    return ;
+    return 0;
 }
 
 /*
@@ -315,15 +397,15 @@ float spmv_kernel(sycl::queue& q, std::size_t N, double* kernel_ms) {
 * The kernel utilizes power iteration to increase its duration.
 */
 int sycl_spmv(const ParsedArgs& args) {
-    sycl::queue q{
-        sycl::gpu_selector_v,
-        sycl::property_list{sycl::property::queue::enable_profiling{}}
-    };
+    // sycl::queue q{
+    //     sycl::gpu_selector_v,
+    //     sycl::property_list{sycl::property::queue::enable_profiling{}}
+    // };
 
-    int err = gpu_selector(q);
-    if (err) {
-        std::exit(EXIT_FAILURE);
-    }
+    // int err = gpu_selector(q);
+    // if (err) {
+    //     std::exit(EXIT_FAILURE);
+    // }
 
     // double warmup_ms = 0.0;
     // (void)spmv_kernel();
@@ -347,12 +429,4 @@ int sycl_spmv(const ParsedArgs& args) {
 */
 int sycl_stencil(const ParsedArgs& args) {
     return 0;
-}
-
-
-int main() {
-    std::cerr
-        << "ERROR: this module is not intended to be executed directly.\n"
-        << "Please run Solver.cpp instead.\n";
-    return EXIT_FAILURE;
 }
