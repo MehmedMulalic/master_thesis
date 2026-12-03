@@ -356,7 +356,10 @@ int cuda_stencil() {
     return 0;
 }
 
+
 int main() {
-    cuda_spmv();
-    return EXIT_SUCCESS;
+    std::cerr
+        << "ERROR: this module is not intended to be executed directly.\n"
+        << "Please run Solver.cpp instead.\n";
+    return EXIT_FAILURE;
 }
