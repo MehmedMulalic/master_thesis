@@ -86,43 +86,43 @@ int cuda_conjugate_gradient() {
     return 0;
 }
 
-int cuda_dcs() {
-    uint64_t seed = 42;
-    uint32_t grid_size = 16;
-    uint32_t particle_count = 5000;
-    uint32_t result_size = grid_size * grid_size * grid_size;
+int cuda_dcs(const ParsedArgs &args) {
+    nvtxRangePushA("CUDA-DCS: Value Init");
+        uint32_t result_size = args.grid_size * args.grid_size * args.grid_size;
 
-    int threads = 256;
-    int atom_blocks = (particle_count + threads - 1) / threads;
-    int result_blocks = (result_size + threads - 1) / threads;
+        int atom_blocks = get_blocks(args.particle_count);
+        int result_blocks = get_blocks(result_size);
 
-    uint32_t k0 = seed & 0xFFFFFFFF;
-    uint32_t k1 = seed >> 32;
+        uint32_t k0 = args.seed & 0xFFFFFFFF;
+        uint32_t k1 = args.seed >> 32;
 
-    float *d_atoms, *d_results, *d_sum;
-    CHECK_CUDA(cudaMalloc(&d_atoms,   sizeof(float) * 4 * particle_count));
-    CHECK_CUDA(cudaMalloc(&d_results, sizeof(float) * result_size));
-    CHECK_CUDA(cudaMalloc(&d_sum,     sizeof(float)));
-    CHECK_CUDA(cudaMemset(d_sum, 0, sizeof(float)));
+        float *d_atoms, *d_results, *d_sum;
+        CHECK_CUDA(cudaMalloc(&d_atoms,   sizeof(float) * 4 * args.particle_count));
+        CHECK_CUDA(cudaMalloc(&d_results, sizeof(float) * result_size));
+        CHECK_CUDA(cudaMalloc(&d_sum,     sizeof(float)));
+        CHECK_CUDA(cudaMemset( d_sum, 0, sizeof(float)));
 
-    fill_atoms<<<atom_blocks, threads>>>(d_atoms, particle_count, grid_size, k0, k1);
-    CHECK_CUDA_KERNEL();
+        fill_atoms<<<atom_blocks, TPB>>>(d_atoms, args.particle_count, args.grid_size, k0, k1);
+        CHECK_CUDA_KERNEL();
+    nvtxRangePop();
 
-    dcs_kernel<<<result_blocks, threads>>>(d_atoms, d_results, particle_count, grid_size);
-    CHECK_CUDA_KERNEL();
+    nvtxRangePushA("CUDA-DCS: Warm-Up Kernel");
+        dcs_kernel<<<result_blocks, TPB>>>(d_atoms, d_results, args.particle_count, args.grid_size);
+        CHECK_CUDA_KERNEL();
+    nvtxRangePop();
+
+    nvtxRangePushA("CUDA-DCS: Main Kernel");
+        dcs_kernel<<<result_blocks, TPB>>>(d_atoms, d_results, args.particle_count, args.grid_size);
+        CHECK_CUDA_KERNEL();
+    nvtxRangePop();
     
-    sum_kernel<<<result_blocks, threads>>>(d_results, d_sum, result_size);
-    CHECK_CUDA_KERNEL();
-
-    float h_sum = 0.0f;
-    cudaMemcpy(&h_sum, d_sum, sizeof(float), cudaMemcpyDeviceToHost);
-
-    printf("Result: %f\n", h_sum);
+    float h_sum = get_sum(d_results, d_sum, result_size);
     
     cudaFree(d_atoms);
     cudaFree(d_results);
     cudaFree(d_sum);
-    return 0;
+
+    return h_sum;
 }
 
 /* NOTES
