@@ -14,4 +14,5 @@ struct ParsedArgs {
     int particle_count = 5'000;
     int grid_size;
     int iterations = 200;
+    int seed = 42;
 };

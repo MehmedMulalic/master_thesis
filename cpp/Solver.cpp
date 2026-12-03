@@ -50,6 +50,16 @@ ParsedArgs parse_args(int argc, char** argv) {
     ->required()
     ->check(CLI::IsMember({"mc", "cg", "dcs", "spectral", "spmv", "stencil"}));
 
+    parser.add_option(
+        "--seed", args.seed,
+        "Seed to pass for the random generator."
+    )
+    ->check([](const std::string &value) {
+        int n = std::stoi(value);
+        if (n < 0) return "Seed must be a positive integer";
+        return "";
+    });
+
     // Workload specific arguments
 
     // Monte Carlo
