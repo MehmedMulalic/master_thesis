@@ -6,6 +6,7 @@
  * which is why they are copied as-is from the repository.
 */
 
+#include "CudaMethods.hpp"
 #include "HelperCuda.cuh"
 #include "ParsedArgs.hpp"
 #include <iostream>
@@ -45,6 +46,42 @@ float get_sum(float *d_in, int n) {
     CHECK_CUDA(cudaFree(d_temp_storage));
     CHECK_CUDA(cudaFree(d_out));
     return result;
+}
+
+// Performs all the necessary steps for DCT-II
+void dctn(float* d_u0, float* d_orderedInput, cufftComplex* d_Y, cufftReal* d_C, cufftHandle &planR2C,
+          int blocks, int n, int batch, int elementCount) {
+    // Forward DCT
+    // 1. Reorder data y(n)
+    reordering_kernel<<<blocks, TPB>>>(d_u0, d_orderedInput, n, batch, elementCount);
+    CHECK_CUDA_KERNEL();
+
+    // 2. FFT Y[k]
+    CHECK_CUFFT(cufftExecR2C(planR2C, d_orderedInput, d_Y));
+
+    // 3. Forward phase correction C[k]
+    dct_phase_correction<<<blocks, TPB>>>(d_Y, d_C, n, elementCount);
+    CHECK_CUDA_KERNEL();
+}
+
+// Performs all the necessary steps for iDCT
+void idctn(float *d_u0, float *d_orderedInput, cufftReal *d_C, cufftComplex *d_V, cufftHandle &planC2R,
+          int blocks, int blocks_fft, int n, int batch, int elementCount) {
+    // iDCT
+    // 1. Calculate V[k]
+    idct_calc_vk<<<blocks_fft, TPB>>>(d_C, d_V, n, batch, elementCount);
+    CHECK_CUDA_KERNEL();
+    
+    // 2. iFFT
+    CHECK_CUFFT(cufftExecC2R(planC2R, d_V, d_orderedInput));
+    
+    // 3. Normalization
+    scaling_kernel<<<blocks, TPB>>>(d_orderedInput, elementCount, 1.0f/n);
+    CHECK_CUDA_KERNEL();
+
+    // 4. Undo reordering
+    unreordering_kernel<<<blocks, TPB>>>(d_orderedInput, d_u0, n, batch, elementCount);
+    CHECK_CUDA_KERNEL();
 }
 
 /*
@@ -147,107 +184,78 @@ int cuda_dcs(const ParsedArgs &args) {
 * nesto sto dodje vec uz cupy
 * oboje su generalno sitnice
 */
-int cuda_spectral(const ParsedArgs &args) {
-    // const float A = 100.0f;               // Peak temperature (°C)
-    // const float sigma_initial = 0.2f;     // Initial width (m)
-    // const float alpha = 1.6563e-4;        // Thermal diffusivity of pure silver (99.9%) (m^2/s)
+double cuda_spectral(const ParsedArgs &args) {
 
-    // x0 = y0 = z0 = 0.5f              // Center
-    // Lx = Ly = Lz = 1.0f              // Domain limit (metres)
-    // nx = ny = nz = args.grid_size
-
-    // dx = Lx / (nx - 1)              // x spacing
-    // dy = Ly / (ny - 1)              // y spacing
-    // dz = Lz / (nz - 1)              // z spacing
-    // dt = 0.0003f                     // Time step (s)
-    // t_final = 60                    // Final time step (s)
-    // num_steps = round(t_final / dt)
-
-    cufftHandle planR2C, planC2R;
-
+    printf("\nGrid size:    [%d, %d, %d]\n\n", args.grid_size, args.grid_size, args.grid_size);
+    
     nvtxRangePushA("CUDA-Spectral: Value Init");
-    nvtxRangePop();
+        int n = args.grid_size;
+        int batch = n*n;
+        int elementCount = n*n*n; 
+        
+        float dx;
+        int num_steps;
+        float* d_u0;
+        CHECK_CUDA(cudaMalloc(&d_u0, sizeof(float) * elementCount));
+        init_heat_equation(n, d_u0, dx, num_steps);
+        
+        // FFT init
+        cufftHandle planR2C, planC2R;
+        CHECK_CUFFT(cufftPlan1d(&planR2C, n, CUFFT_R2C, batch));
+        CHECK_CUFFT(cufftPlan1d(&planC2R, n, CUFFT_C2R, batch));
+        
+        cufftReal *d_orderedInput, *d_C;
+        CHECK_CUDA(cudaMalloc(&d_orderedInput, sizeof(cufftReal) * elementCount));
+        CHECK_CUDA(cudaMalloc(&d_C,            sizeof(cufftReal) * elementCount));
+        
+        cufftComplex *d_Y, *d_V;
+        int fft_size = batch * ((n/2) + 1); // As per cuFFT's docs
+        CHECK_CUDA(cudaMalloc(&d_Y, sizeof(cufftComplex) * fft_size));
+        CHECK_CUDA(cudaMalloc(&d_V, sizeof(cufftComplex) * fft_size));
+        
+        int blocks = get_blocks(elementCount);
+        int blocks_fft = get_blocks(fft_size);
 
+        // //! DEBUG: occupancy test
+        // int minGridSize, blockSize;
+        // CHECK_CUDA(cudaOccupancyMaxPotentialBlockSize(&minGridSize, &blockSize, reordering_kernel, 0, 0));
+        // printf("%d, %d\n", minGridSize, blockSize);
+    nvtxRangePop();
+        
     nvtxRangePushA("CUDA-Spectral: Warm-Up Kernel");
+        dctn(d_u0, d_orderedInput, d_Y, d_C, planR2C, blocks, n, batch, elementCount);
+
+        // Evolution calculation
+        float coeff = ALPHA * DT * num_steps * 2.0f / (dx*dx);
+        evolution_kernel<<<blocks, TPB>>>(d_C, coeff, n, elementCount);
+        CHECK_CUDA_KERNEL();
+
+        idctn(d_orderedInput, d_u0, d_C, d_V, planC2R, blocks, blocks_fft, n, batch, elementCount);
     nvtxRangePop();
 
     nvtxRangePushA("CUDA-Spectral: Main Kernel");
+        dctn(d_u0, d_orderedInput, d_Y, d_C, planR2C, blocks, n, batch, elementCount);
+
+        // Evolution calculation
+        coeff = ALPHA * DT * num_steps * 2.0f / (dx*dx);
+        evolution_kernel<<<blocks, TPB>>>(d_C, coeff, n, elementCount);
+        CHECK_CUDA_KERNEL();
+
+        idctn(d_u0, d_orderedInput, d_C, d_V, planC2R, blocks, blocks_fft, n, batch, elementCount);
     nvtxRangePop();
+
+    cudaDeviceSynchronize();
+    float result = get_sum(d_u0, elementCount);
     
-    int Nx = 2;
-    int Ny = 3;
-    int Nz = 4;
-    int fftSize = Ny;
-    int batchSize = Nx*Nz;
-    int elementCount = Nx * Ny * Nz;
-
-    //! Custom matrix for testing purposes
-    std::vector<cufftReal> input = {
-        0.37454012f, 0.95071431f, 0.73199394f, 0.59865848f, 0.15601864f,
-        0.15599452f, 0.05808361f, 0.86617615f, 0.60111501f, 0.70807258f,
-        0.02058449f, 0.96990985f, 0.83244264f, 0.21233911f, 0.18182497f,
-        0.18340451f, 0.30424224f, 0.52475643f, 0.43194502f, 0.29122914f,
-        0.61185289f, 0.13949386f, 0.29214465f, 0.36636184f
-    };
-    std::vector<cufftReal> output(elementCount, 0);
-
-    int threads = 256;
-    int blocks = (elementCount + threads - 1) / threads; 
-
-    cufftReal *d_originalInput, *d_input;
-    cufftComplex *d_output;
-    
-    CHECK_CUFFT(cufftPlan1d(&planR2C, fftSize, CUFFT_R2C, batchSize));
-    CHECK_CUFFT(cufftPlan1d(&planC2R, fftSize, CUFFT_C2R, batchSize));
-
-    CHECK_CUDA(cudaMalloc((void**) &d_originalInput, sizeof(cufftReal) * input.size()));
-    CHECK_CUDA(cudaMalloc((void**) &d_output, sizeof(cufftComplex) * output.size()));
-
-    CHECK_CUDA(cudaMemcpy(d_originalInput, input.data(), sizeof(cufftReal) * input.size(), cudaMemcpyHostToDevice));
-
-    // test
-    int minGridSize, blockSize;
-    CHECK_CUDA(cudaOccupancyMaxPotentialBlockSize(&minGridSize, &blockSize, reordering_kernel, 0, 0));
-    printf("%d, %d\n", minGridSize, blockSize);
-
-    // DCT attempt
-    // 1. Reorder data
-    reordering_kernel<<<blocks, threads>>>(d_originalInput, d_input, Ny, Nz, elementCount);
-    CHECK_CUDA_KERNEL();
-
-    // 2. Forward FFT
-    CHECK_CUFFT(cufftExecR2C(planR2C, d_input, d_output));
-
-    // 3. Phase correction
-    cufftReal *d_dct;
-    dct_phase_correction<<<blocks, threads>>>(d_output, d_dct, Ny, Nz, elementCount);
-    CHECK_CUDA_KERNEL();
-
-    // iDCT attempt
-    // 1. Calculate V(k)
-    cufftComplex *d_vk;
-    idct_calc_vk<<<blocks, threads>>>(d_dct, d_vk, Ny, Nz, elementCount);
-    CHECK_CUDA_KERNEL();
-    
-    // 2. Inverse FFT (backwards normalization)
-    CHECK_CUFFT(cufftExecC2R(planC2R, d_output, d_input));
-    
-    scaling_kernel<<<blocks, threads>>>(d_input, elementCount, 1/elementCount);
-    CHECK_CUDA_KERNEL();
-
-    // 3. Reorder data
-    unreordering_kernel<<<blocks, threads>>>(d_input, d_originalInput, Ny, Nz, elementCount);
-    CHECK_CUDA_KERNEL();
-
-    CHECK_CUDA(cudaMemcpy(output.data(), d_input, sizeof(cufftReal) * output.size(), cudaMemcpyDeviceToHost));
-
-    // Check results
-    bool is_close = allclose(input, output);
-    printf("%d\n", is_close);
-
     CHECK_CUFFT(cufftDestroy(planR2C));
     CHECK_CUFFT(cufftDestroy(planC2R));
-    return 0;
+    CHECK_CUDA(cudaFree(d_u0));
+    CHECK_CUDA(cudaFree(d_orderedInput));
+    CHECK_CUDA(cudaFree(d_Y));
+    CHECK_CUDA(cudaFree(d_C));
+    CHECK_CUDA(cudaFree(d_V));
+
+    return result;
 }
 
 /*
