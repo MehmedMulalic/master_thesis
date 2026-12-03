@@ -1,4 +1,5 @@
 #include <iostream>
+#include <stdexcept>
 #include <numeric>
 #include <functional>
 #include <unordered_map>
@@ -12,21 +13,13 @@
 #include <string>
 #include <CLI11.hpp>
 #include <nvml.h>
-#include "SyclMethods.hpp"
+#include "sycl/SyclMethods.hpp"
+#include "cuda/CudaMethods.hpp"
 #include "ParsedArgs.hpp"
 
 #define MONITOR_INTERVAL_MILIS 10
 
 using WorkloadFn = std::function<double(const ParsedArgs&)>;
-
-static const std::unordered_map<std::string, WorkloadFn> workload_func_map = {
-    {"mc",              sycl_monte_carlo},
-    {"cg",              sycl_conjugate_gradient},
-    {"dcs",             sycl_dcs},
-    {"spectral",        sycl_spectral},
-    {"spmv",            sycl_spmv},
-    {"stencil",         sycl_stencil},
-};
 
 static const std::unordered_map<std::string, std::string> num_method_map = {
     {"mc"        , "Monte Carlo"},
@@ -114,8 +107,7 @@ ParsedArgs parse_args(int argc, char** argv) {
 
     if (args.workload == "dcs" || args.workload == "spectral" || args.workload == "stencil") {
         if (args.grid_size <= 0) {
-            std::cerr << "Grid size must be a positive integer\n";
-            std::exit(1);
+            throw std::runtime_error("Grid size must be a positive integer");
         }
     }
 
@@ -123,13 +115,13 @@ ParsedArgs parse_args(int argc, char** argv) {
 }
 
 struct Summary {
-    unsigned int    gpu_max         = 0;
-    double          gpu_avg         = 0.0;
-    unsigned int    mem_util_max    = 0;
-    double          mem_util_avg    = 0.0;
-    double          power_max       = 0.0;
-    double          power_avg       = 0.0;
-    int             n_samples       = 0;
+    unsigned int    gpu_max       = 0;
+    double          gpu_avg       = 0.0;
+    unsigned int    mem_util_max  = 0;
+    double          mem_util_avg  = 0.0;
+    double          power_max     = 0.0;
+    double          power_avg     = 0.0;
+    int             n_samples     = 0;
 };
 
 std::ostream& operator<<(std::ostream& os, const Summary& summary) {
@@ -276,6 +268,7 @@ private:
     Summary summary_{};
 };
 
+//? Pregledaj
 bool verify_indexing(size_t X, size_t Y, size_t Z, 
                                 std::function<size_t(size_t,size_t,size_t)> index_fn,
                                 size_t max_valid_index) {
@@ -299,19 +292,48 @@ bool verify_indexing(size_t X, size_t Y, size_t Z,
 
 int main(int argc, char** argv) {
     ParsedArgs args = parse_args(argc, argv);
-    std::cout << "Workload:       " << workload_map.at(args.workload) << "\n\n";
+    std::cout << "Workload:       " << num_method_map.at(args.workload) << "\n\n";
 
     GpuMonitor monitor;
     monitor.start();
     monitor.wait_ready();
 
-    auto workload = workload_func_map.find(args.workload);
-    if (workload == workload_func_map.end()) {
-        std::cerr << "Unknown workload: " << args.workload << std::endl;
-        return 1;
+    WorkloadFn workload;
+    if (args.framework == "cuda") {
+        const std::unordered_map<std::string, WorkloadFn> workload_map = {
+            {"mc"        , cuda_monte_carlo},
+            {"cg"        , cuda_conjugate_gradient},
+            {"dcs"       , cuda_dcs},
+            {"spectral"  , cuda_spectral},
+            {"spmv"      , cuda_spmv},
+            {"stencil"   , cuda_stencil},
+        };
+
+        auto it = workload_map.find(args.workload);
+        if (it == workload_map.end()) throw std::runtime_error("Unknown workload");
+
+        workload = it->second;
+    }
+    else if (args.framework == "sycl") {
+        const std::unordered_map<std::string, WorkloadFn> workload_map = {
+            {"mc"        , sycl_monte_carlo},
+            {"cg"        , sycl_conjugate_gradient},
+            {"dcs"       , sycl_dcs},
+            {"spectral"  , sycl_spectral},
+            {"spmv"      , sycl_spmv},
+            {"stencil"   , sycl_stencil},
+        };
+
+        auto it = workload_map.find(args.workload);
+        if (it == workload_map.end()) throw std::runtime_error("Unknown workload");
+
+        workload = it->second;
+    }
+    else {
+        throw std::runtime_error("Unknown framework");
     }
 
-    auto result = workload->second(args);
+    auto result = workload(args);
 
     monitor.stop();
     Summary s = monitor.summary();
