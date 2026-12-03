@@ -343,7 +343,7 @@ int main(int argc, char** argv) {
         throw std::runtime_error("Unknown framework");
     }
 
-    auto result = workload(args);
+    double result = workload(args);
     printf("Result: %f\n", result);
 
     monitor.stop();

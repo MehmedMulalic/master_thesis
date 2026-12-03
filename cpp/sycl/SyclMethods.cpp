@@ -157,7 +157,7 @@ int cg(sycl::queue& q, int maxiter) {
 * 3. Evaluate f(x_i)
 * 4. MC estimator
 */
-int sycl_monte_carlo(const ParsedArgs& args) {
+double sycl_monte_carlo(const ParsedArgs& args) {
     // std::cout << "\nProblem size N:     " << args.N;
     // std::cout << "Dimension d:        " << args.d;
 
@@ -199,7 +199,7 @@ float cg_kernel() {
 * 2. Calculate the solution b
 * 3. Iterate until convergence
 */
-int sycl_conjugate_gradient(const ParsedArgs& args) {
+double sycl_conjugate_gradient(const ParsedArgs& args) {
     // std::cout << "\nProblem size N:           " << args.N;
     // std::cout << "Maximum iteration count:  " << args.maxiter;
 
@@ -293,7 +293,7 @@ float dcs_kernel() {}
 * 1. Sample random atom values
 * 2. Calculate U = k_e * (Ei qi/ri)
 */
-int sycl_dcs(const ParsedArgs& args) {
+double sycl_dcs(const ParsedArgs& args) {
     // std::printf("\nGrid size:              [%d, %d, %d]\n", args.grid_size, args.grid_size, args.grid_size);
     // std::printf("Amount of particles:    %d\n", args.particle_count);
 
@@ -328,7 +328,7 @@ float spectral_kernel() {}
 
 /*
 */
-int sycl_spectral(const ParsedArgs& args) {
+double sycl_spectral(const ParsedArgs& args) {
     // std::printf("\nGrid size:          [%d, %d, %d]", args.grid_size, args.grid_size, args.grid_size);
 
     // sycl::queue q{
@@ -396,7 +396,7 @@ float spmv_kernel(sycl::queue& q, std::size_t N, double* kernel_ms) {
 * Calculates the sparse matrix vector multiplication y = Ax.
 * The kernel utilizes power iteration to increase its duration.
 */
-int sycl_spmv(const ParsedArgs& args) {
+double sycl_spmv(const ParsedArgs& args) {
     // sycl::queue q{
     //     sycl::gpu_selector_v,
     //     sycl::property_list{sycl::property::queue::enable_profiling{}}
@@ -427,6 +427,6 @@ int sycl_spmv(const ParsedArgs& args) {
 
 /*
 */
-int sycl_stencil(const ParsedArgs& args) {
+double sycl_stencil(const ParsedArgs& args) {
     return 0;
 }

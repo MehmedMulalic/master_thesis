@@ -1,3 +1,6 @@
+#ifndef SYCL_METHODS_H_
+#define SYCL_METHODS_H_
+
 #pragma once
 
 #define RANDOM_SEED 42
@@ -59,9 +62,11 @@ Timing timed_kernel(sycl::range<3> range, Kernel kernel) {
     };
 }
 
-int sycl_monte_carlo(const ParsedArgs& args);
-int sycl_conjugate_gradient(const ParsedArgs& args);
-int sycl_dcs(const ParsedArgs& args);
-int sycl_spectral(const ParsedArgs& args);
-int sycl_spmv(const ParsedArgs& args);
-int sycl_stencil(const ParsedArgs& args);
+double sycl_monte_carlo(const ParsedArgs& args);
+double sycl_conjugate_gradient(const ParsedArgs& args);
+double sycl_dcs(const ParsedArgs& args);
+double sycl_spectral(const ParsedArgs& args);
+double sycl_spmv(const ParsedArgs& args);
+double sycl_stencil(const ParsedArgs& args);
+
+#endif
