@@ -44,15 +44,14 @@ int print_sum(float *d_in, float *d_out, int n) {
 
  * Returns the initial condition u0 stored on the device, spacing Δx, and the number of steps.
 */
-int init_heat_equation(float* d_u0, float &dx, int &num_steps) {
+int init_heat_equation(int n, float* d_u0, float &dx, int &num_steps, bool stability=true) {
     float A = 100.0f;
     float sigma_initial = 0.2f;
 
     float x0 = 0.5f;
     float Lx = 1.0f;
-    int nx = 16; //args.gridsize
 
-    dx = Lx / (nx-1);
+    dx = Lx / (n-1);
     int t = round(60 * 5); //args.tfinal
     num_steps = round(t / DT);
 
@@ -60,15 +59,15 @@ int init_heat_equation(float* d_u0, float &dx, int &num_steps) {
 
     // Stability
     float r = ALPHA * DT / (dx*dx);
-    if (r > 1/6 && true) { //stability
+    if (r > 1.0 / 6.0 && stability) {
         std::ostringstream msg;
         msg << "Unstable simulation; must be below 0.167. Current r: " << r;
         throw std::runtime_error(msg.str());
     }
 
     // Initial condition (Gaussian bump)
-    int blocks = get_blocks(nx*nx*nx);
-    init_u0<<<blocks, TPB>>>(d_u0, Lx, nx, A, x0, sigma_initial);
+    int blocks = get_blocks(n*n*n);
+    init_u0<<<blocks, TPB>>>(d_u0, Lx, n, A, x0, sigma_initial);
     CHECK_CUDA_KERNEL();
 
     return 0;
