@@ -8,8 +8,12 @@
 */
 
 #include "HelperCuda.cuh"
+#include "ParsedArgs.hpp"
+#include <iostream>
 #include <cuda_runtime.h>
 #include <cub/cub.cuh>
+#include <thrust/execution_policy.h>
+#include <thrust/scan.h>
 #include <nvtx3/nvToolsExt.h>
 #include <cusparse.h>
 #include <cufft.h>
@@ -230,20 +234,20 @@ int cuda_spectral() {
 
  * Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
 */
-int cuda_spmv() {
+int cuda_spmv(const ParsedArgs &args) {
 
-    // printf("\nGrid size             :    [%d, %d, %d]\n\n", args.grid_size, args.grid_size, args.grid_size);
+    printf("\nGrid size:    [%d, %d, %d]\n\n", args.grid_size, args.grid_size, args.grid_size);
 
     nvtxRangePushA("CUDA-SpMV: Value Init");
-        int nx = 16; //gridsize
-        int N = nx*nx*nx; 
-        int nnz = N + 6*nx*nx*(nx-1);
+        int n = args.grid_size;
+        int N = n*n*n; 
+        int nnz = N + 6*n*n*(n-1);
 
         float dx;
         int num_steps;
         float* d_u0;
         CHECK_CUDA(cudaMalloc(&d_u0, sizeof(float) * N));
-        init_heat_equation(d_u0, dx, num_steps);
+        init_heat_equation(n, d_u0, dx, num_steps);
         
         // CSR Init
         int *d_csrCount, *d_csrRowOffsets, *d_csrColInd;
@@ -255,16 +259,17 @@ int cuda_spmv() {
 
         // Define CSR indptr, indices, data
         int blocks = get_blocks(N);
-        count_nnz_kernel<<<blocks, TPB>>>(nx, d_csrCount);
+        count_nnz_kernel<<<blocks, TPB>>>(n, d_csrCount);
         CHECK_CUDA_KERNEL();
 
         thrust::exclusive_scan(thrust::device, d_csrCount, d_csrCount + N, d_csrRowOffsets);
         cudaMemcpy(d_csrRowOffsets + N, &nnz, sizeof(int), cudaMemcpyHostToDevice);
 
         // M = I + (ALPHA * DT * L)
-        fill_csr_kernel<<<blocks, TPB>>>(nx, dx, ALPHA, DT, d_csrRowOffsets, d_csrColInd, d_csrValues);
+        fill_csr_kernel<<<blocks, TPB>>>(n, dx, ALPHA, DT, d_csrRowOffsets, d_csrColInd, d_csrValues);
         CHECK_CUDA_KERNEL();
 
+        // SpMV init
         cusparseHandle_t handle = NULL;
         CHECK_CUSPARSE(cusparseCreate(&handle));
 
@@ -276,17 +281,17 @@ int cuda_spmv() {
             CUSPARSE_INDEX_BASE_ZERO, CUDA_R_32F
         ));
         
-        // y = alpha*M*x + beta*y
-        // This becomes y = M @ u0
-        float alpha = 1.0f, beta = 0.0f;
         float *d_inX = d_u0, *d_outY;
         CHECK_CUDA(cudaMalloc(&d_outY, sizeof(float) * N));
-
+        
         cusparseDnVecDescr_t vecX;
         cusparseDnVecDescr_t vecY;
         CHECK_CUSPARSE(cusparseCreateDnVec(&vecX, N, d_inX, CUDA_R_32F));
         CHECK_CUSPARSE(cusparseCreateDnVec(&vecY, N, d_outY, CUDA_R_32F));
-
+        
+        // y = alpha*M*x + beta*y
+        // This becomes y = M @ u0
+        float alpha = 1.0f, beta = 0.0f;
         size_t bufferSize = 0;
         CHECK_CUSPARSE(cusparseSpMV_bufferSize(handle, CUSPARSE_OPERATION_NON_TRANSPOSE,
             &alpha, matM, vecX, &beta, vecY, CUDA_R_32F,
@@ -326,7 +331,7 @@ int cuda_spmv() {
 
     float *d_sumResult;
     CHECK_CUDA(cudaMalloc(&d_sumResult, sizeof(float)));
-    print_sum(d_inX, d_sumResult, N);
+    float result = get_sum(d_inX, d_sumResult, N);
 
     CHECK_CUSPARSE(cusparseDestroySpMat(matM));
     CHECK_CUSPARSE(cusparseDestroyDnVec(vecX));
@@ -339,7 +344,8 @@ int cuda_spmv() {
     CHECK_CUDA(cudaFree(d_csrColInd));
     CHECK_CUDA(cudaFree(d_csrValues));
     if (dBuffer) CHECK_CUDA(cudaFree(dBuffer));
-    return 0;
+
+    return result;
 }
 
 /*
