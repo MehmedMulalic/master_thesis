@@ -334,6 +334,7 @@ int main(int argc, char** argv) {
     }
 
     auto result = workload(args);
+    printf("Result: %f\n", result);
 
     monitor.stop();
     Summary s = monitor.summary();
