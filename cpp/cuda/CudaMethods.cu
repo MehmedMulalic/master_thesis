@@ -24,18 +24,19 @@ int get_blocks(int size) {
     return (size + TPB - 1) / TPB;
 }
 
-int print_sum(float *d_in, float *d_out, int n) {
+float get_sum(float *d_in, float *d_out, int n) {
     float *d_temp_storage = nullptr;
     size_t temp_storage_bytes = 0;
     CHECK_CUDA(cub::DeviceReduce::Sum(d_temp_storage, temp_storage_bytes, d_in, d_out, n));
     CHECK_CUDA(cudaMalloc(&d_temp_storage, temp_storage_bytes));
 
+    CHECK_CUDA(cub::DeviceReduce::Sum(d_temp_storage, temp_storage_bytes, d_in, d_out, n));
+
     float result = 0.0f;
-    CHECK_CUDA(cub::DeviceReduce::Sum(&d_temp_storage, temp_storage_bytes, d_in, d_out, n));
     cudaMemcpy(&result, d_out, sizeof(float), cudaMemcpyDeviceToHost);
-    printf("Sum: %f\n", result);
     
-    return 0;
+    CHECK_CUDA(cudaFree(d_temp_storage));
+    return result;
 }
 
 /*
