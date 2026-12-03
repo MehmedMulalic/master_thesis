@@ -7,7 +7,7 @@
  * which is why they are copied as-is from the repository.
 */
 
-#include "helper_cuda.cuh"
+#include "HelperCuda.cuh"
 #include <cuda_runtime.h>
 #include <cub/cub.cuh>
 #include <nvtx3/nvToolsExt.h>
