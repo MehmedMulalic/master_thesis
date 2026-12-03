@@ -56,7 +56,7 @@ ParsedArgs parse_args(int argc, char** argv) {
     )
     ->check([](const std::string &value) {
         int n = std::stoi(value);
-        if (n < 0) return "Seed must be a positive integer";
+        if (n < 0) return "Seed must be at least zero";
         return "";
     });
 
