@@ -73,7 +73,7 @@ def _init_heat_equation(args, stability=True):
     Z = z[None, None, :] # type: ignore
 
     # Initial condition (Gaussian bump)
-    u0 = A * cp.exp( -((X - x0)**2 + (Y - y0)**2 + (Z - z0)**2) / (2.0 * sigma_initial**2) )
+    u0 = A * cp.exp( -((X - x0)**2 + (Y - y0)**2 + (Z - z0)**2) / (2.0 * sigma_initial**2) , dtype=TYPE_ALIAS)
 
     return u0, dx, num_steps
 
