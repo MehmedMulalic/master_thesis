@@ -1,4 +1,3 @@
-// Run with the following: nvcc -I common cuda/cuda_methods.cu -lcusparse -lcufft -o build/cuda_methods
 /*
  * Taken inspiration from the following GitHub repository:
  * https://github.com/NVIDIA/CUDALibrarySamples/
@@ -28,6 +27,7 @@ int get_blocks(int size) {
     return (size + TPB - 1) / TPB;
 }
 
+// Performs sum reduction on the device and copies the result to the host.
 float get_sum(float *d_in, float *d_out, int n) {
     float *d_temp_storage = nullptr;
     size_t temp_storage_bytes = 0;
@@ -78,11 +78,27 @@ int init_heat_equation(int n, float* d_u0, float &dx, int &num_steps, bool stabi
     return 0;
 }
 
-int cuda_monte_carlo() {
+int cuda_monte_carlo(const ParsedArgs &args) {
+    nvtxRangePushA("CUDA-MC: Value Init");
+    nvtxRangePop();
+
+    nvtxRangePushA("CUDA-MC: Warm-Up Kernel");
+    nvtxRangePop();
+
+    nvtxRangePushA("CUDA-MC: Main Kernel");
+    nvtxRangePop();
     return 0;
 }
 
-int cuda_conjugate_gradient() {
+int cuda_conjugate_gradient(const ParsedArgs &args) {
+    nvtxRangePushA("CUDA-CG: Value Init");
+    nvtxRangePop();
+
+    nvtxRangePushA("CUDA-CG: Warm-Up Kernel");
+    nvtxRangePop();
+
+    nvtxRangePushA("CUDA-CG: Main Kernel");
+    nvtxRangePop();
     return 0;
 }
 
@@ -131,7 +147,7 @@ int cuda_dcs(const ParsedArgs &args) {
 * nesto sto dodje vec uz cupy
 * oboje su generalno sitnice
 */
-int cuda_spectral() {
+int cuda_spectral(const ParsedArgs &args) {
     // const float A = 100.0f;               // Peak temperature (°C)
     // const float sigma_initial = 0.2f;     // Initial width (m)
     // const float alpha = 1.6563e-4;        // Thermal diffusivity of pure silver (99.9%) (m^2/s)
@@ -148,6 +164,15 @@ int cuda_spectral() {
     // num_steps = round(t_final / dt)
 
     cufftHandle planR2C, planC2R;
+
+    nvtxRangePushA("CUDA-Spectral: Value Init");
+    nvtxRangePop();
+
+    nvtxRangePushA("CUDA-Spectral: Warm-Up Kernel");
+    nvtxRangePop();
+
+    nvtxRangePushA("CUDA-Spectral: Main Kernel");
+    nvtxRangePop();
     
     int Nx = 2;
     int Ny = 3;
@@ -358,6 +383,14 @@ int cuda_spmv(const ParsedArgs &args) {
  * Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
  * Uses the 'reflect' mode as per defined Neumann boundary condition.
 */
-int cuda_stencil() {
+int cuda_stencil(const ParsedArgs &args) {
+    nvtxRangePushA("CUDA-Stencil: Value Init");
+    nvtxRangePop();
+
+    nvtxRangePushA("CUDA-Stencil: Warm-Up Kernel");
+    nvtxRangePop();
+
+    nvtxRangePushA("CUDA-Stencil: Main Kernel");
+    nvtxRangePop();
     return 0;
 }
