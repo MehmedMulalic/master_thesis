@@ -119,7 +119,7 @@ int init_heat_equation(int n, float* d_u0, float &dx, int &num_steps, bool stabi
     return 0;
 }
 
-int cuda_monte_carlo(const ParsedArgs &args) {
+double cuda_monte_carlo(const ParsedArgs &args) {
     nvtxRangePushA("CUDA-MC: Value Init");
     nvtxRangePop();
 
@@ -131,7 +131,7 @@ int cuda_monte_carlo(const ParsedArgs &args) {
     return 0;
 }
 
-int cuda_conjugate_gradient(const ParsedArgs &args) {
+double cuda_conjugate_gradient(const ParsedArgs &args) {
     nvtxRangePushA("CUDA-CG: Value Init");
     nvtxRangePop();
 
@@ -143,7 +143,7 @@ int cuda_conjugate_gradient(const ParsedArgs &args) {
     return 0;
 }
 
-int cuda_dcs(const ParsedArgs &args) {
+double cuda_dcs(const ParsedArgs &args) {
     nvtxRangePushA("CUDA-DCS: Value Init");
         uint32_t result_size = args.grid_size * args.grid_size * args.grid_size;
 
@@ -267,7 +267,7 @@ double cuda_spectral(const ParsedArgs &args) {
 
  * Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
 */
-int cuda_spmv(const ParsedArgs &args) {
+double cuda_spmv(const ParsedArgs &args) {
 
     printf("\nGrid size:    [%d, %d, %d]\n\n", args.grid_size, args.grid_size, args.grid_size);
 
@@ -388,7 +388,7 @@ int cuda_spmv(const ParsedArgs &args) {
  * Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
  * Uses the 'reflect' mode as per defined Neumann boundary condition.
 */
-int cuda_stencil(const ParsedArgs &args) {
+double cuda_stencil(const ParsedArgs &args) {
     nvtxRangePushA("CUDA-Stencil: Value Init");
     nvtxRangePop();
 

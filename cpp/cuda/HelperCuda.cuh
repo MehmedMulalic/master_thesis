@@ -23,7 +23,7 @@
     cudaError_t err = cudaGetLastError();                                      \
     if (err != cudaSuccess) {                                                  \
         printf("Launch error: %s\n", cudaGetErrorString(err));                 \
-        exit(EXIT_FAILURE);                                                   \
+        exit(EXIT_FAILURE);                                                    \
     }                                                                          \
 }                                                                              \
 
@@ -33,7 +33,7 @@
     if (status != cudaSuccess) {                                               \
         printf("CUDA API failed at line %d with error: %s (%d)\n",             \
                __LINE__, cudaGetErrorString(status), status);                  \
-        exit(EXIT_FAILURE);                                                   \
+        exit(EXIT_FAILURE);                                                    \
     }                                                                          \
 }
 
@@ -43,7 +43,7 @@
     if (status != CUSPARSE_STATUS_SUCCESS) {                                   \
         printf("CUSPARSE API failed at line %d with error: %s (%d)\n",         \
                __LINE__, cusparseGetErrorString(status), status);              \
-        exit(EXIT_FAILURE);                                                   \
+        exit(EXIT_FAILURE);                                                    \
     }                                                                          \
 }
 
@@ -53,7 +53,7 @@
     if (status != CUFFT_SUCCESS) {                                             \
         printf("CUFFT API failed at line %d with error code: %d\n",            \
                __LINE__, status);                                              \
-        exit(EXIT_FAILURE);                                                   \
+        exit(EXIT_FAILURE);                                                    \
     }                                                                          \
 }
 
@@ -105,7 +105,7 @@ __global__ void dot_kernel(const float* x, const float* y, float* out, int n) {
     int idx    = threadIdx.x + blockIdx.x * blockDim.x;
     int stride = gridDim.x * blockDim.x;
 
-    float acc = 0.0;
+    float acc = 0.0f;
     for (; idx < n; idx += stride)
         acc += x[idx] * y[idx];
 
@@ -123,7 +123,7 @@ __global__ void dot_kernel(const float* x, const float* y, float* out, int n) {
 }
 
 __global__ void fill_atoms(float* atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint32_t k1) {
-    int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    uint32_t idx = threadIdx.x + blockIdx.x * blockDim.x;
     if (idx >= n) return;
 
     atom_t a = philox_atom(idx, grid_size, k0, k1);
