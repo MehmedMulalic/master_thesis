@@ -201,27 +201,6 @@ __global__ void scaling_kernel(float* data, int element_count, float scale) {
     }
 }
 
-__global__ void sum_kernel(float* data, float* result, uint32_t n) {
-    __shared__ float sh[TPB];
-
-    int tid = threadIdx.x;
-    int idx = tid + blockIdx.x * blockDim.x;
-
-    float acc = 0.0f;
-    for (int i = idx; i < n; i += blockDim.x * gridDim.x)
-        acc += data[i];
-    
-    sh[tid] = acc;
-    __syncthreads();
-
-    for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
-        if (tid < stride) sh[tid] += sh[tid + stride];
-        __syncthreads();
-    }
-
-    if (tid == 0) atomicAdd(result, sh[0]);
-}
-
 __global__ void unreordering_kernel(const cufftReal* __restrict__ v,
                                     cufftReal* __restrict__ x,
                                     int N, int stride, int elementCount) {
