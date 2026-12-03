@@ -23,7 +23,7 @@
     cudaError_t err = cudaGetLastError();                                      \
     if (err != cudaSuccess) {                                                  \
         printf("Launch error: %s\n", cudaGetErrorString(err));                 \
-        return EXIT_FAILURE;                                                   \
+        exit(EXIT_FAILURE);                                                   \
     }                                                                          \
 }                                                                              \
 
@@ -33,7 +33,7 @@
     if (status != cudaSuccess) {                                               \
         printf("CUDA API failed at line %d with error: %s (%d)\n",             \
                __LINE__, cudaGetErrorString(status), status);                  \
-        return EXIT_FAILURE;                                                   \
+        exit(EXIT_FAILURE);                                                   \
     }                                                                          \
 }
 
@@ -43,7 +43,7 @@
     if (status != CUSPARSE_STATUS_SUCCESS) {                                   \
         printf("CUSPARSE API failed at line %d with error: %s (%d)\n",         \
                __LINE__, cusparseGetErrorString(status), status);              \
-        return EXIT_FAILURE;                                                   \
+        exit(EXIT_FAILURE);                                                   \
     }                                                                          \
 }
 
@@ -53,7 +53,7 @@
     if (status != CUFFT_SUCCESS) {                                             \
         printf("CUFFT API failed at line %d with error code: %d\n",            \
                __LINE__, status);                                              \
-        return EXIT_FAILURE;                                                   \
+        exit(EXIT_FAILURE);                                                   \
     }                                                                          \
 }
 
