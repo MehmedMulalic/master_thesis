@@ -25,12 +25,12 @@ DT    = 0.0003              # Time step (s)
 
 PHILOX = (Path(__file__).parent.parent / "common" / "philox.cuh").read_text()
 FILL_KERNEL = r'''
-extern "C" __global__
-void fill_atoms(float *atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint32_t k1) {
+extern "C"
+__global__ void fill_atoms(float *atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint32_t k1) {
     uint32_t i = threadIdx.x + blockIdx.x * blockDim.x;
     if (i >= n) return;
     
-    atom_t a = philox_atom(i, grid_size, k0, k1);
+    atom32_t a = philox_atom32(i, grid_size, k0, k1);
     atoms[4*i + 0] = a.x;
     atoms[4*i + 1] = a.y;
     atoms[4*i + 2] = a.z;
@@ -38,7 +38,7 @@ void fill_atoms(float *atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint3
 }
 '''
 # Disable fused multiply-add to match other frameworks
-fill = cp.RawKernel(PHILOX + FILL_KERNEL, "fill_atoms", options=("--fmad=false",))
+fill = cp.RawKernel(PHILOX + FILL_KERNEL, "fill_atoms", options=("--fmad=false", "--device-int128",))
 
 def _init_heat_equation(args, stability=True):
     """

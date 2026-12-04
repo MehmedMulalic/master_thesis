@@ -54,12 +54,8 @@ PHILOX_FN u4_32 philox4x32_10(uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3
 }
 
 PHILOX_FN u4_64 philox4x64_10(uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3, uint64_t k0, uint64_t k1) {
-    #ifndef __SIZEOF_INT128__
-        #include <cstdio>
-        #include <cstdlib>
-
-        printf("128 bit integer type is not supported.\n");
-        exit(EXIT_FAILURE);
+    #if defined(__CUDA_ARCH__) && !defined(__CUDACC_RTC_INT128__)
+        #error "128 bit integer type is not supported";
     #endif
 
     using uint128_t = unsigned __int128;
