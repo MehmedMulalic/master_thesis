@@ -197,7 +197,6 @@ def numba_conjugate_gradient(args, kernel_start_event):
     grid = np.linspace(0.0, 1.0, args.N + 2, dtype=CG_TYPE_ALIAS)[1:-1]
     b = np.sin(np.pi * grid)
 
-    # Kernel
     with nvtx.annotate("CG: Warm-Up Kernel"):
         _ = cg(A, b, rtol=args.tol, maxiter=1)
 
@@ -386,7 +385,7 @@ def numba_stencil(args, kernel_start_event):
     Explicit 7-point stencil for the 3D heat equation.
     Assumes equal spacing in all three dimensions (dx=dy=dz). Will not work for unequal spacing.
 
-    This implementation deefines an explicit stencil kernel instead of defining a laplacian kernel and
+    This implementation defines an explicit stencil kernel instead of defining a laplacian kernel and
     convolving the heat matrix. This is possible due to Numba's access to thread-level management.
 
     Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
@@ -398,7 +397,7 @@ def numba_stencil(args, kernel_start_event):
 
     @cuda.jit
     def kernel(u, u_step, N, dx, alpha, dt):
-        i, j, k = cuda.grid(3) # type: ignore
+        k, j, i = cuda.grid(3) # type: ignore
 
         if i >= N or j >= N or k >= N:
             return

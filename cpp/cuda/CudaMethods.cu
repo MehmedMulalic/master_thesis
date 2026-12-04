@@ -362,6 +362,8 @@ double cuda_spmv(const ParsedArgs &args) {
         }
     nvtxRangePop();
 
+    float result = get_sum(d_inX, N);
+    
     CHECK_CUSPARSE(cusparseDestroySpMat(matM));
     CHECK_CUSPARSE(cusparseDestroyDnVec(vecX));
     CHECK_CUSPARSE(cusparseDestroyDnVec(vecY));
@@ -374,7 +376,6 @@ double cuda_spmv(const ParsedArgs &args) {
     CHECK_CUDA(cudaFree(d_csrValues));
     if (dBuffer) CHECK_CUDA(cudaFree(dBuffer));
     
-    float result = get_sum(d_inX, N);
     return result;
 }
 
