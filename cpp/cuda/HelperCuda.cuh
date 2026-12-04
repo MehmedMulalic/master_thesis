@@ -69,7 +69,7 @@
 #endif
 
 __global__ void count_nnz_kernel(int n, int* d_count) {
-    int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     int N = n*n*n;
     if (idx < N) {
         int i = idx % n;
@@ -89,7 +89,7 @@ __global__ void count_nnz_kernel(int n, int* d_count) {
 }
 
 __global__ void dcs_kernel(float* atoms, float* result, uint32_t particle_count, uint32_t grid_size) {
-    int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     int total = grid_size * grid_size * grid_size;
     int stride = blockDim.x * gridDim.x;
 
@@ -134,13 +134,13 @@ __global__ void dot_kernel(const float* x, const float* y, float* out, int n) {
     int idx    = threadIdx.x + blockIdx.x * blockDim.x;
     int stride = gridDim.x * blockDim.x;
 
+    // Element wise multiplication
     float acc = 0.0f;
-    for (; idx < n; idx += stride)
-        acc += x[idx] * y[idx];
-
+    for (; idx < n; idx += stride) acc += x[idx] * y[idx];
     sh[tid] = acc;
     __syncthreads();
 
+    // Sum reduction (tree-based approach)
     for (int s = TPB / 2; s > 0; s >>= 1) {
         if (tid < s)
             sh[tid] += sh[tid + s];
@@ -152,7 +152,7 @@ __global__ void dot_kernel(const float* x, const float* y, float* out, int n) {
 }
 
 __global__ void fill_atoms(float* atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint32_t k1) {
-    uint32_t idx = threadIdx.x + blockIdx.x * blockDim.x;
+    const uint32_t idx = threadIdx.x + blockIdx.x * blockDim.x;
     if (idx >= n) return;
 
     atom_t a = philox_atom(idx, grid_size, k0, k1);
@@ -184,7 +184,7 @@ __global__ void idct_calc_vk(const cufftReal* __restrict__ C,
 }
 
 __global__ void init_u0(float* u0, float Lx, int nx, float A, float x0, float sigma_initial) {
-    int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     int N = nx*nx*nx;
 
     if (idx >= N) return;
@@ -207,7 +207,7 @@ __global__ void init_u0(float* u0, float Lx, int nx, float A, float x0, float si
 __global__ void reordering_kernel(const cufftReal* __restrict__ x,
                                  cufftReal* __restrict__ v,
                                  int N, int stride, int elementCount) {
-    int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     if (idx >= elementCount) return;
     
     // idx = x*12 + y*4 + z*1;
@@ -223,7 +223,7 @@ __global__ void reordering_kernel(const cufftReal* __restrict__ x,
 }
 
 __global__ void scaling_kernel(float* data, int element_count, float scale) {
-    int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     const int stride = blockDim.x * gridDim.x;
     for (auto i = idx; i < element_count; i += stride) {
         data[i] *= scale;
@@ -261,7 +261,7 @@ __global__ void stencil_kernel(const T* __restrict__ u, T* __restrict__ u_step,
 __global__ void unreordering_kernel(const cufftReal* __restrict__ v,
                                     cufftReal* __restrict__ x,
                                     int N, int stride, int elementCount) {
-    int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     if (idx >= elementCount) return;
 
     int n    = (idx / stride) % N;
