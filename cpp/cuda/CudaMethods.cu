@@ -385,20 +385,47 @@ double cuda_spmv(const ParsedArgs &args) {
  * Explicit 7-point stencil for the 3D heat equation.
  * Assumes equal spacing in all three dimensions (dx=dy=dz). Will not work for unequal spacing.
  *
- * This implementation utilizes CuPy's whole-array operations, meaning that the stencil is
- * calculated by convolving the heat matrix with the laplacian kernel.
-
  * Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
  * Uses the 'reflect' mode as per defined Neumann boundary condition.
 */
 double cuda_stencil(const ParsedArgs &args) {
-    nvtxRangePushA("CUDA-Stencil: Value Init");
-    nvtxRangePop();
 
+    printf("\nGrid size:    [%d, %d, %d]\n\n", args.grid_size, args.grid_size, args.grid_size);
+    
+    nvtxRangePushA("CUDA-Stencil: Value Init");
+        int elementCount = args.grid_size*args.grid_size*args.grid_size;
+        HeatParams params = init_heat_equation(args.grid_size);
+
+        float coeff = ALPHA * DT / (params.dx*params.dx);
+        dim3 blocks = GET_3D_BLOCKS(args.grid_size);
+        
+        float *dU_step;
+        CHECK_CUDA(cudaMalloc(&dU_step, sizeof(float) * elementCount));
+
+        float *dU_warmup;
+        CHECK_CUDA(cudaMalloc(&dU_warmup, sizeof(float) * elementCount));
+        CHECK_CUDA(cudaMemcpy(dU_warmup, params.d_u0, elementCount, cudaMemcpyDeviceToDevice));
+    nvtxRangePop();
+        
     nvtxRangePushA("CUDA-Stencil: Warm-Up Kernel");
+        stencil_kernel<<<blocks, TPB_3D>>>(dU_warmup, dU_step, elementCount, coeff);
+        CHECK_CUDA_KERNEL();
     nvtxRangePop();
 
     nvtxRangePushA("CUDA-Stencil: Main Kernel");
+        for (int step = 0; step < params.num_steps; ++step) {
+            stencil_kernel<<<blocks, TPB_3D>>>(params.d_u0, dU_step, elementCount, coeff);
+            CHECK_CUDA_KERNEL();
+
+            switch_pointers(params.d_u0, dU_step);
+        }
     nvtxRangePop();
-    return 0;
+
+    float result = get_sum(params.d_u0, elementCount);
+
+    CHECK_CUDA(cudaFree(params.d_u0));
+    CHECK_CUDA(cudaFree(dU_step));
+    CHECK_CUDA(cudaFree(dU_warmup));
+
+    return result;
 }

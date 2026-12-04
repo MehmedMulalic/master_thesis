@@ -230,6 +230,34 @@ __global__ void scaling_kernel(float* data, int element_count, float scale) {
     }
 }
 
+template <typename T>
+__global__ void stencil_kernel(const T* __restrict__ u, T* __restrict__ u_step,
+                               int N, T coeff) {
+    const int k = threadIdx.x + blockIdx.x * blockDim.x;
+    const int j = threadIdx.y + blockIdx.y * blockDim.y;
+    const int i = threadIdx.z + blockIdx.z * blockDim.z;
+
+    if (i >= N || j >= N || k >= N) return;
+
+    // Neumann BC
+    const int ip = (i < N-1) ? i+1 : i;
+    const int jp = (j < N-1) ? j+1 : j;
+    const int kp = (k < N-1) ? k+1 : k;
+    const int im = (i > 0) ? i-1 : i;
+    const int jm = (j > 0) ? j-1 : j;
+    const int km = (k > 0) ? k-1 : k;
+
+    auto at = [N](int a, int b, int c) { return N*(a*N + b) + c; };
+
+    const T center    = u[at(i, j, k)];
+    const T laplacian = u[at(ip, j, k)] + u[at(im, j, k)] + 
+                        u[at(i, jp, k)] + u[at(i, jm, k)] + 
+                        u[at(i, j, kp)] + u[at(i, j, km)] - 
+                        T(6) * center;
+    
+    u_step[i, j, k] = center + (coeff * laplacian);
+}
+
 __global__ void unreordering_kernel(const cufftReal* __restrict__ v,
                                     cufftReal* __restrict__ x,
                                     int N, int stride, int elementCount) {
