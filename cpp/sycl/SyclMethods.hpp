@@ -3,11 +3,14 @@
 
 #pragma once
 
-#define RANDOM_SEED 42
-
 #include <chrono>
 #include <sycl/sycl.hpp>
 #include "ParsedArgs.hpp"
+#include "philox.cuh"
+
+#define K_E   8.987551786214e9f    // https://en.wikipedia.org/wiki/Coulomb%27s_law
+#define ALPHA 1.6563e-4f           // Thermal diffusivity of pure silver (99.9%) (m^2/s)
+#define DT    0.0003f              // Time step (s)
 
 struct CSR {
     int n;

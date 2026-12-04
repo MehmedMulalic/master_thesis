@@ -1,15 +1,15 @@
 #ifndef HELPER_CUDA_H_
 #define HELPER_CUDA_H_
 
+#pragma once
+
 #include <stdio.h>
-#include <stdlib.h>
+#include <cstdlib>
 #include <algorithm>
 #include <vector>
 #include <cuda_runtime.h>
 #include <cufft.h>
 #include "philox.cuh"
-
-#pragma once
 
 #define TPB 256
 #define TPB_3D dim3(4, 8, 8)
