@@ -5,13 +5,14 @@
 #include <stdlib.h>
 #include <algorithm>
 #include <vector>
+#include <cuda_runtime.h>
 #include <cufft.h>
 #include "philox.cuh"
 
 #pragma once
 
 #define TPB 256
-#define TPB_3D (4, 8, 8)
+#define TPB_3D dim3(4, 8, 8)
 
 #define K_E   8.987551786214e9f    // https://en.wikipedia.org/wiki/Coulomb%27s_law
 #define ALPHA 1.6563e-4f           // Thermal diffusivity of pure silver (99.9%) (m^2/s)
@@ -57,7 +58,35 @@
     }                                                                          \
 }
 
+#define GET_BLOCKS(size) (((size) + TPB - 1) / TPB)
+#define GET_3D_BLOCKS(grid_size) \
+    dim3( \
+        ((grid_size) + TPB - 1) / TPB, \
+        ((grid_size) + TPB - 1) / TPB, \
+        ((grid_size) + TPB - 1) / TPB \
+    )
+
 #endif
+
+__global__ void count_nnz_kernel(int n, int* d_count) {
+    int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    int N = n*n*n;
+    if (idx < N) {
+        int i = idx % n;
+        int j = (idx / n) % n;
+        int k = idx / (n*n);
+
+        int count = 1;
+        if (i > 0) count++;
+        if (j > 0) count++;
+        if (k > 0) count++;
+        if (i < n-1) count++;
+        if (j < n-1) count++;
+        if (k < n-1) count++;
+
+        d_count[idx] = count;
+    }
+}
 
 __global__ void dcs_kernel(float* atoms, float* result, uint32_t particle_count, uint32_t grid_size) {
     int idx = threadIdx.x + blockIdx.x * blockDim.x;

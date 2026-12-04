@@ -21,12 +21,7 @@
 #include <stdlib.h>
 #include <stdexcept>
 #include <sstream>
-#include <vector>
 #include <cmath>
-
-int get_blocks(int size) {
-    return (size + TPB - 1) / TPB;
-}
 
 // Performs sum reduction on the device and copies the result to the host.
 float get_sum(float *d_in, int n) {
@@ -84,22 +79,31 @@ void idctn(float *d_u0, float *d_orderedInput, cufftReal *d_C, cufftComplex *d_V
     CHECK_CUDA_KERNEL();
 }
 
+void switch_pointers(float* &a, float* &b) {
+    // input, output = output, input
+    float* temp = a;
+    a = b;
+    b = temp;
+}
+
 /*
  * Defines inital values for numerical methods which solve the heat equation.
  * Assumes x0 = y0 = z0.
 
  * Returns the initial condition u0 stored on the device, spacing Δx, and the number of steps.
 */
-int init_heat_equation(int n, float* d_u0, float &dx, int &num_steps, bool stability=true) {
+HeatParams init_heat_equation(int grid_size, bool stability=true) {
+    HeatParams params;
+    
     float A = 100.0f;
     float sigma_initial = 0.2f;
 
     float x0 = 0.5f;
     float Lx = 1.0f;
 
-    dx = Lx / (n-1);
+    float dx = Lx / (grid_size-1);
     int t = round(60 * 5); //args.tfinal
-    num_steps = round(t / DT);
+    float num_steps = round(t / DT);
 
     printf("Simulation duration: %d seconds\n\n", t);
 
@@ -111,12 +115,21 @@ int init_heat_equation(int n, float* d_u0, float &dx, int &num_steps, bool stabi
         throw std::runtime_error(msg.str());
     }
 
+    float* d_u0;
+    CHECK_CUDA(cudaMalloc(&d_u0, sizeof(float) * grid_size));
+
+    int total = grid_size*grid_size*grid_size;
+    int blocks = GET_BLOCKS(total);
+
+    params.num_steps = num_steps;
+    params.dx = dx;
+    params.d_u0 = d_u0;
+    
     // Initial condition (Gaussian bump)
-    int blocks = get_blocks(n*n*n);
-    init_u0<<<blocks, TPB>>>(d_u0, Lx, n, A, x0, sigma_initial);
+    init_u0<<<blocks, TPB>>>(d_u0, Lx, grid_size, A, x0, sigma_initial);
     CHECK_CUDA_KERNEL();
 
-    return 0;
+    return params;
 }
 
 double cuda_monte_carlo(const ParsedArgs &args) {
@@ -147,8 +160,8 @@ double cuda_dcs(const ParsedArgs &args) {
     nvtxRangePushA("CUDA-DCS: Value Init");
         uint32_t result_size = args.grid_size * args.grid_size * args.grid_size;
 
-        int atom_blocks = get_blocks(args.particle_count);
-        int result_blocks = get_blocks(result_size);
+        int atom_blocks = GET_BLOCKS(args.particle_count);
+        int result_blocks = GET_BLOCKS(result_size);
 
         uint32_t k0 = args.seed & 0xFFFFFFFF;
         uint32_t k1 = args.seed >> 32;
@@ -171,11 +184,12 @@ double cuda_dcs(const ParsedArgs &args) {
         CHECK_CUDA_KERNEL();
     nvtxRangePop();
     
+    float result = get_sum(d_results, result_size);
+    
     cudaFree(d_atoms);
     cudaFree(d_results);
 
-    float h_sum = get_sum(d_results, result_size);
-    return h_sum;
+    return result;
 }
 
 /* NOTES
@@ -193,11 +207,7 @@ double cuda_spectral(const ParsedArgs &args) {
         int batch = n*n;
         int elementCount = n*n*n; 
         
-        float dx;
-        int num_steps;
-        float* d_u0;
-        CHECK_CUDA(cudaMalloc(&d_u0, sizeof(float) * elementCount));
-        init_heat_equation(n, d_u0, dx, num_steps);
+        HeatParams params = init_heat_equation(n);
         
         // FFT init
         cufftHandle planR2C, planC2R;
@@ -213,8 +223,8 @@ double cuda_spectral(const ParsedArgs &args) {
         CHECK_CUDA(cudaMalloc(&d_Y, sizeof(cufftComplex) * fft_size));
         CHECK_CUDA(cudaMalloc(&d_V, sizeof(cufftComplex) * fft_size));
         
-        int blocks = get_blocks(elementCount);
-        int blocks_fft = get_blocks(fft_size);
+        int blocks = GET_BLOCKS(elementCount);
+        int blocks_fft = GET_BLOCKS(fft_size);
 
         // //! DEBUG: occupancy test
         // int minGridSize, blockSize;
@@ -223,33 +233,32 @@ double cuda_spectral(const ParsedArgs &args) {
     nvtxRangePop();
         
     nvtxRangePushA("CUDA-Spectral: Warm-Up Kernel");
-        dctn(d_u0, d_orderedInput, d_Y, d_C, planR2C, blocks, n, batch, elementCount);
+        dctn(params.d_u0, d_orderedInput, d_Y, d_C, planR2C, blocks, n, batch, elementCount);
 
         // Evolution calculation
-        float coeff = ALPHA * DT * num_steps * 2.0f / (dx*dx);
+        float coeff = ALPHA * DT * params.num_steps * 2.0f / (params.dx*params.dx);
         evolution_kernel<<<blocks, TPB>>>(d_C, coeff, n, elementCount);
         CHECK_CUDA_KERNEL();
 
-        idctn(d_orderedInput, d_u0, d_C, d_V, planC2R, blocks, blocks_fft, n, batch, elementCount);
+        idctn(d_orderedInput, params.d_u0, d_C, d_V, planC2R, blocks, blocks_fft, n, batch, elementCount);
     nvtxRangePop();
 
     nvtxRangePushA("CUDA-Spectral: Main Kernel");
-        dctn(d_u0, d_orderedInput, d_Y, d_C, planR2C, blocks, n, batch, elementCount);
+        dctn(params.d_u0, d_orderedInput, d_Y, d_C, planR2C, blocks, n, batch, elementCount);
 
         // Evolution calculation
-        coeff = ALPHA * DT * num_steps * 2.0f / (dx*dx);
         evolution_kernel<<<blocks, TPB>>>(d_C, coeff, n, elementCount);
         CHECK_CUDA_KERNEL();
 
-        idctn(d_u0, d_orderedInput, d_C, d_V, planC2R, blocks, blocks_fft, n, batch, elementCount);
+        idctn(params.d_u0, d_orderedInput, d_C, d_V, planC2R, blocks, blocks_fft, n, batch, elementCount);
     nvtxRangePop();
 
     cudaDeviceSynchronize();
-    float result = get_sum(d_u0, elementCount);
+    float result = get_sum(params.d_u0, elementCount);
     
     CHECK_CUFFT(cufftDestroy(planR2C));
     CHECK_CUFFT(cufftDestroy(planC2R));
-    CHECK_CUDA(cudaFree(d_u0));
+    CHECK_CUDA(cudaFree(params.d_u0));
     CHECK_CUDA(cudaFree(d_orderedInput));
     CHECK_CUDA(cudaFree(d_Y));
     CHECK_CUDA(cudaFree(d_C));
@@ -276,11 +285,7 @@ double cuda_spmv(const ParsedArgs &args) {
         int N = n*n*n; 
         int nnz = N + 6*n*n*(n-1);
 
-        float dx;
-        int num_steps;
-        float* d_u0;
-        CHECK_CUDA(cudaMalloc(&d_u0, sizeof(float) * N));
-        init_heat_equation(n, d_u0, dx, num_steps);
+        HeatParams params = init_heat_equation(n);
         
         // CSR Init
         int *d_csrCount, *d_csrRowOffsets, *d_csrColInd;
@@ -291,7 +296,7 @@ double cuda_spmv(const ParsedArgs &args) {
         CHECK_CUDA(cudaMalloc(&d_csrValues, sizeof(float) * nnz));
 
         // Define CSR indptr, indices, data
-        int blocks = get_blocks(N);
+        int blocks = GET_BLOCKS(N);
         count_nnz_kernel<<<blocks, TPB>>>(n, d_csrCount);
         CHECK_CUDA_KERNEL();
 
@@ -299,7 +304,7 @@ double cuda_spmv(const ParsedArgs &args) {
         cudaMemcpy(d_csrRowOffsets + N, &nnz, sizeof(int), cudaMemcpyHostToDevice);
 
         // M = I + (ALPHA * DT * L)
-        fill_csr_kernel<<<blocks, TPB>>>(n, dx, ALPHA, DT, d_csrRowOffsets, d_csrColInd, d_csrValues);
+        fill_csr_kernel<<<blocks, TPB>>>(n, params.dx, ALPHA, DT, d_csrRowOffsets, d_csrColInd, d_csrValues);
         CHECK_CUDA_KERNEL();
 
         // SpMV init
@@ -314,7 +319,8 @@ double cuda_spmv(const ParsedArgs &args) {
             CUSPARSE_INDEX_BASE_ZERO, CUDA_R_32F
         ));
         
-        float *d_inX = d_u0, *d_outY;
+        float *d_inX = params.d_u0;
+        float *d_outY;
         CHECK_CUDA(cudaMalloc(&d_outY, sizeof(float) * N));
         
         cusparseDnVecDescr_t vecX;
@@ -345,25 +351,21 @@ double cuda_spmv(const ParsedArgs &args) {
     nvtxRangePop();
 
     nvtxRangePushA("CUDA-SpMV: Main Kernel");
-        for (int i = 0; i < num_steps; ++i) {
+        for (int i = 0; i < params.num_steps; ++i) {
             CHECK_CUSPARSE(cusparseSpMV(
                 handle, CUSPARSE_OPERATION_NON_TRANSPOSE,
                 &alpha, matM, vecX, &beta, vecY, CUDA_R_32F,
                 CUSPARSE_SPMV_ALG_DEFAULT, dBuffer
             ));
 
-            // input, output = output, input
-            float* temp = d_inX;
-            d_inX = d_outY;
-            d_outY = temp;
-
+            switch_pointers(d_inX, d_outY);
             CHECK_CUSPARSE(cusparseDnVecSetValues(vecX, d_inX));
             CHECK_CUSPARSE(cusparseDnVecSetValues(vecY, d_outY));
         }
     nvtxRangePop();
 
     float result = get_sum(d_inX, N);
-    
+
     CHECK_CUSPARSE(cusparseDestroySpMat(matM));
     CHECK_CUSPARSE(cusparseDestroyDnVec(vecX));
     CHECK_CUSPARSE(cusparseDestroyDnVec(vecY));
