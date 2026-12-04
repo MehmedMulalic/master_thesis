@@ -108,8 +108,8 @@ PHILOX_FN atom32_t philox_atom32(uint32_t i, uint32_t grid_size, uint32_t k0, ui
     a.y = (uint32_t)(((uint64_t)result.y * range) >> 32);
     a.z = (uint32_t)(((uint64_t)result.z * range) >> 32);
     
-    float uniform = (result.w >> 8) * (1.0f / (float)(2 << 23));
-    a.q = (float)((uniform*1e-5) - 5e-6); // [-5e-6, 5e-6]
+    float uniform = (float)(result.w >> 8) * 0x1.0p-24;
+    a.q = (uniform*1e-5) - 5e-6; // [-5e-6, 5e-6]
 
     return a;
 }
