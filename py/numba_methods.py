@@ -34,6 +34,9 @@ K_E    = 8.987551786214e9   # https://en.wikipedia.org/wiki/Coulomb%27s_law
 ALPHA  = 1.6563e-4          # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 DT     = 0.0003             # Time step (s)
 
+def get_blocks(N):
+    return (N + TPB - 1) // TPB
+
 def _init_heat_equation(args, stability=True) -> tuple[DeviceNDArray, float, int]:
     """
     Defines inital values for numerical methods which solve the heat equation.
@@ -231,25 +234,84 @@ def numba_dcs(args, kernel_start_event):
     2. Calculate U = k_e * (Ei qi/ri)
     """
 
-    print(f"\nGrid size:              [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
+    M0, M1 = np.uint64(0xD2511F53), np.uint64(0xCD9E8D57)
+    W0, W1 = np.uint32(0x9E3779B9), np.uint32(0xBB67AE85)
+    MASK = np.uint32(0XFFFFFFFF)
+
+    print("")
+    print(f"Grid size:              [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
     print(f"Amount of particles:    {args.particle_count}")
+
+    @cuda.jit(device=True)
+    def philox4x32_10(c0, c1, c2, c3, k0, k1):
+        for _ in range(10):
+            p0 = M0 * np.uint64(c0)
+            p1 = M1 * np.uint64(c2)
+
+            hi0 = np.uint32(p0 >> 32)
+            hi1 = np.uint32(p1 >> 32)
+            lo0 = np.uint32(p0 & MASK)
+            lo1 = np.uint32(p1 & MASK)
+
+            c0 = hi1 ^ c1 ^ k0
+            c1 = lo1
+            c2 = hi0 ^ c3 ^ k1
+            c3 = lo0
+
+            k0 = np.uint32((np.uint64(k0) + W0) & MASK)
+            k1 = np.uint32((np.uint64(k1) + W1) & MASK)
+
+        return c0, c1, c2, c3
+
+    @cuda.jit
+    def fill_atoms(d_atoms, n, grid_size, k0, k1):
+        idx = cuda.grid(1) # type: ignore
+        if idx < n:
+            r0, r1, r2, r3 = philox4x32_10(np.uint32(idx), np.uint32(0), np.uint32(0), np.uint32(0), k0, k1)
+            range = np.uint64(grid_size) + np.uint64(1)
+
+            d_atoms[idx, 0] = np.float32((np.uint64(r0) * range) >> 32)
+            d_atoms[idx, 1] = np.float32((np.uint64(r1) * range) >> 32)
+            d_atoms[idx, 2] = np.float32((np.uint64(r2) * range) >> 32)
+
+            uniform = np.float64(r3 >> 8) * (2.0**-24)
+            d_atoms[idx, 3] = np.float32(uniform*1e-5 - 5e-6)
     
     @cuda.jit
-    def kernel():
-        tid = cuda.grid(1)
+    def kernel(d_atoms, result, particle_count, grid_size, k_e):
+        idx = cuda.grid(1) # type: ignore
+        total = grid_size**3
+        if idx >= total: return
 
-    rng = np.random.default_rng(42)
+        gx = np.float32(idx % grid_size)
+        gy = np.float32((idx // grid_size) % grid_size)
+        gz = np.float32(idx // (grid_size * grid_size))
 
-    atoms = np.empty((args.particle_count, 4), dtype=np.float32)
-    atoms[:, :3] = rng.integers(0, args.grid_size, size=(args.particle_count, 3), endpoint=True)
-    atoms[:, 3] = rng.uniform(-5e-6, 5e-6, size=args.particle_count)
+        potential = np.float32(0.0)
 
-    d_atoms = cuda.to_device(atoms)
-    d_output = cuda.to_device(np.zeros_like(atoms))
+        for i in range(particle_count):
+            dx = gx - d_atoms[i, 0]
+            dy = gy - d_atoms[i, 1]
+            dz = gz - d_atoms[i, 2]
 
-    # Warm up
-    kernel[BPG, TPB](d_atoms, d_output) #! pretjerano velik array
-    d_output = cuda.to_device(np.zeros_like(atoms))
+            r2 = dx*dx + dy*dy + dz*dz
+            if r2 > 0.0:
+                r = math.sqrt(r2)
+                potential += d_atoms[i, 3] / r
+
+        result[idx] = np.float32(k_e) * potential
+
+
+    with nvtx.annotate("Numba-DCS: Value Init"):
+        d_atoms = cuda.device_array((args.particle_count, 4), dtype=TYPE_ALIAS)
+        d_output = cuda.device_array(args.grid_size**3, dtype=TYPE_ALIAS)
+        
+        blocks_fill = get_blocks(args.particle_count)
+        fill_atoms[blocks_fill, TPB](d_atoms, args.particle_count, args.grid_size, np.uint32(42 & 0xFFFFFFFF), np.uint32(42 >> 32))
+
+    with nvtx.annotate("Numba-DCS: Warm-Up Kernel"):
+        blocks_kernel = get_blocks(args.grid_size**3)
+        kernel[blocks_kernel, TPB](d_atoms, d_output, args.particle_count, args.grid_size, K_E)
 
     start = cuda.event()
     end = cuda.event()
@@ -257,13 +319,14 @@ def numba_dcs(args, kernel_start_event):
     kernel_start_event.set()
     start.record()
 
-    kernel[BPG, TPB](d_atoms, d_output)
+    with nvtx.annotate("Numba-DCS: Main Kernel"):
+        kernel[blocks_kernel, TPB](d_atoms, d_output, args.particle_count, args.grid_size, K_E)
 
     end.record()
     end.synchronize()
 
     elapsed = cuda.event_elapsed_time(start, end)
-    sum_total = d_output.copy_to_host().sum().item()
+    sum_total = cp.sum(cp.asarray(d_output)).item()
 
     return elapsed, sum_total
 
