@@ -42,6 +42,27 @@ const PI    = Float32(pi)
     return c0, c1, c2, c3
 end
 
+function fill_atoms(n::UInt32, grid_size::UInt32, seed::Int64)
+    d_atoms = CuArray{TypeAlias}(undef, n, 4)
+    seed_lo = UInt32(seed & 0xFFFFFFFF)
+    seed_hi = UInt32(seed >> 32)
+    
+    idx = threadIdx().x + (blockIdx().x -1) * blockDim.x
+    if idx <= n
+        result = philox4x32_10(UInt32(idx-1), 0x00000000, 0x00000000, 0x00000000, seed_lo, seed_hi)
+        range = UInt64(grid_size) + 1 # [0, grid_size]
+
+        atoms[1, i] = (UInt64(result[1]) * range) >> 32
+        atoms[2, i] = (UInt64(result[2]) * range) >> 32
+        atoms[3, i] = (UInt64(result[3]) * range) >> 32
+
+        uniform = Float32(r[4] >> 8) * Float32(2^-24)
+        atoms[4, i] = 1.0f-5 * uniform - 5.0f-6 # [-5e-6, 5e-6]
+    end
+    
+    return d_atoms
+end
+
 """
 Defines inital values for numerical methods which solve the heat equation.
 Assumes x0 = y0 = z0.
@@ -89,7 +110,7 @@ Returns the initial condition u0 stored on the device, spacing Δx, and the numb
     return u0, dx, num_steps
 end
 
-#! THIS IS NOT DONE
+#TODO: this needs to be changed; too simple
 """
 Monte Carlo integration of the Gaussian integral.
 The theoretical value should converge to pi ** (d / 2) as N approaches infinity.
@@ -100,8 +121,9 @@ The theoretical value should converge to pi ** (d / 2) as N approaches infinity.
 4. MC estimator
 """
 function julia_monte_carlo(args, seed::Int64=0)
+    @printf("\n")
     @printf("Problem size N:    %d\n", args["N"])
-    @printf("Dimension d:       %d\n", args["d"])
+    @printf("Dimension d:       %d\n\n", args["d"])
     
     if seed != 0
         CUDA.seed!(seed)
@@ -116,6 +138,15 @@ function julia_monte_carlo(args, seed::Int64=0)
     volume = (2*args["bound"])^args["d"]
     I_estimate = volume * mean(f_vals)
 
+    @NVTX.range "Julia-MC: Value Init" begin
+    end
+    
+    @NVTX.range "Julia-MC: Warm-Up Kernel" begin
+    end
+
+    @NVTX.range "Julia-MC: Main Kernel" begin
+    end
+    
     return
 end
 
@@ -188,27 +219,6 @@ function julia_dcs(args)
     @printf("\n")
     @printf("Grid size:              [%d, %d, %d]\n", args["grid-size"], args["grid-size"], args["grid-size"])
     @printf("Amount of particles:    %d\n\n", args["particle-count"])
-
-    function fill_atoms(n::UInt32, grid_size::UInt32, seed::Int64)
-        d_atoms = CuArray{TypeAlias}(undef, n, 4)
-        seed_lo = UInt32(seed & 0xFFFFFFFF)
-        seed_hi = UInt32(seed >> 32)
-        
-        idx = threadIdx().x + (blockIdx().x -1) * blockDim.x
-        if idx <= n
-            result = philox4x32_10(UInt32(idx-1), 0x00000000, 0x00000000, 0x00000000, seed_lo, seed_hi)
-            range = UInt64(grid_size) + 1 # [0, grid_size]
-
-            atoms[1, i] = (UInt64(result[1]) * range) >> 32
-            atoms[2, i] = (UInt64(result[2]) * range) >> 32
-            atoms[3, i] = (UInt64(result[3]) * range) >> 32
-
-            uniform = Float32(r[4] >> 8) * Float32(2^-24)
-            atoms[4, i] = 1.0f-5 * uniform - 5.0f-6 # [-5e-6, 5e-6]
-        end
-        
-        return d_atoms
-    end
 
     function kernel(atoms; chunk::Int64=1 << 16)
         nx = ny = nz = args["grid-size"]

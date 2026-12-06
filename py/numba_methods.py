@@ -72,6 +72,7 @@ def _init_heat_equation(args, stability=True) -> tuple[DeviceNDArray, float, int
 
     return u0, dx, num_steps
 
+#TODO: this needs to be changed; too simple
 def numba_monte_carlo(args, kernel_start_event):
     """
     Monte Carlo integration of the Gaussian integral.
@@ -92,7 +93,7 @@ def numba_monte_carlo(args, kernel_start_event):
 
     @cuda.jit
     def kernel(rng_states, bound, N, total):
-        tid = cuda.grid(1)
+        idx = cuda.grid(1) # type: ignore
         acc = 0.0
         for _ in range(tid, N, cuda.gridsize(1)):
             sq = 0.0
@@ -569,28 +570,27 @@ def numba_stencil(args, kernel_start_event):
     def kernel(u, u_step, N, dx, alpha, dt):
         k, j, i = cuda.grid(3) # type: ignore
 
-        if i >= N or j >= N or k >= N:
-            return
+        if i >= N or j >= N or k >= N: return
 
         # Neumann BC
-        i_plone = i+1 if i < N-1 else i
-        i_mione = i-1 if i > 0 else i
-        j_plone = j+1 if j < N-1 else j
-        j_mione = j-1 if j > 0 else j
-        k_plone = k+1 if k < N-1 else k
-        k_mione = k-1 if k > 0 else k
+        ip = i+1 if i < N-1 else i
+        jp = j+1 if j < N-1 else j
+        kp = k+1 if k < N-1 else k
+        im = i-1 if i > 0 else i
+        jm = j-1 if j > 0 else j
+        km = k-1 if k > 0 else k
 
         center = u[i, j, k]
-        laplacian = (u[i_plone, j, k] + u[i_mione, j, k] +
-                     u[i, j_plone, k] + u[i, j_mione, k] +
-                     u[i, j, k_plone] + u[i, j, k_mione] - 6*center) / dx**2
+        laplacian = (u[ip, j, k] + u[im, j, k] +
+                     u[i, jp, k] + u[i, jm, k] +
+                     u[i, j, kp] + u[i, j, km] - 6*center) / dx**2
         
         u_step[i, j, k] = u[i, j, k] + (alpha * dt * laplacian)
 
 
     with nvtx.annotate("Numba-Stencil: Value Init"):
         u, dx, num_steps = _init_heat_equation(args)
-        N = u.shape[0]
+        N = u.shape[0] #? grid_size
         u_step = cuda.device_array(u.shape, dtype=u.dtype)
         bpg = nu.calculate_bpg(u.shape, TPB_3D)
 
