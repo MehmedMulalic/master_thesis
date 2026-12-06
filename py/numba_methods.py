@@ -415,17 +415,121 @@ def numba_spectral(args, kernel_start_event):
 
 def numba_spmv(args, kernel_start_event):
     """
-    Calculates the sparse matrix vector multiplication y = Ax.
+    Calculates the heat equation via CSR sparse matrix vector multiplication y = ax.
+    Assumes equal spacing in all three dimensions (dx=dy=dz). Will not work for unequal spacing.
 
-    The kernel utilizes power iteration to increase its duration.
+    The equation is defined as u_{n+1} = M * u_{n} where M is the sparse matrix defined as
+    M = (I + alpha * delta t * laplacian) * u_n, where u_n is the flattened temperature field vector.
+
+    Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
     """
 
-    @cuda.jit
-    def kernel():
-        row = cuda.grid(1)
+    print(f"\nGrid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
 
-    # Warm up
-    # kernel[]()
+    @cuda.jit
+    def count_nnz_kernel(n, d_counts):
+        idx = cuda.grid(1) # type: ignore
+        N = n*n*n
+        if idx < N:
+            k = idx % n
+            j = (idx // n) % n
+            i = idx // (n*n)
+
+            count = 1 # diagonal
+            if i > 0: count += 1
+            if j > 0: count += 1
+            if k > 0: count += 1
+            if (i < n-1): count += 1
+            if (j < n-1): count += 1
+            if (k < n-1): count += 1
+
+            d_counts[idx] = count
+
+    @cuda.jit
+    def fill_csr_kernel(n, d_rowOffsets, d_colInd, d_values, coeff):
+        idx = cuda.grid(1) # type: ignore
+        N = n*n*n
+        if idx < N:
+            k = idx % n
+            j = (idx // n) % n
+            i = idx // (n*n)
+
+            pos = d_rowOffsets[idx]
+
+            if i > 0:
+                d_colInd[pos] = idx - (n*n) # (ni-1)n^2 + njn + nk = idx - n^2
+                d_values[pos] = (np.float32(2.0) if i == n-1 else np.float32(1.0)) * coeff
+                pos += 1
+            if j > 0:
+                d_colInd[pos] = idx - n
+                d_values[pos] = (np.float32(2.0) if j == n-1 else np.float32(1.0)) * coeff
+                pos += 1
+            if k > 0:
+                d_colInd[pos] = idx - 1
+                d_values[pos] = (np.float32(2.0) if k == n-1 else np.float32(1.0)) * coeff
+                pos += 1
+
+            d_colInd[pos] = idx
+            d_values[pos] = np.float32(1.0) - np.float32(6.0)*coeff
+            pos += 1
+
+            if k < n-1:
+                d_colInd[pos] = idx + 1
+                d_values[pos] = (np.float32(2.0) if k == 0 else np.float32(1.0)) * coeff
+                pos += 1
+            if j < n-1:
+                d_colInd[pos] = idx + n
+                d_values[pos] = (np.float32(2.0) if j == 0 else np.float32(1.0)) * coeff
+                pos += 1
+            if i < n-1:
+                d_colInd[pos] = idx + (n*n)
+                d_values[pos] = (np.float32(2.0) if i == 0 else np.float32(1.0)) * coeff
+                pos += 1
+
+    def init_sparse_laplacian_array(n, coeff):
+        """M = I + alpha*dt*L"""
+        N = n**3
+        blocks = get_blocks(N)
+
+        d_counts = cuda.device_array(N, dtype=INTEGER_TYPE)
+        count_nnz_kernel[blocks, TPB](n, d_counts)
+        d_counts = cp.asarray(d_counts)
+
+        d_rowOffset = cp.empty(N+1, dtype=INTEGER_TYPE)
+        cp.cumsum(d_counts, dtype=INTEGER_TYPE, out=d_rowOffset[1:])
+        nnz = int(d_rowOffset[-1])
+
+        d_colInd = cuda.device_array(nnz, dtype=INTEGER_TYPE)
+        d_values = cuda.device_array(nnz, dtype=TYPE_ALIAS)
+        fill_csr_kernel[blocks, TPB](n, d_rowOffset, d_colInd, d_values, coeff)
+
+        return d_values, d_colInd, d_rowOffset
+
+    @cuda.jit
+    def kernel(d_values, d_colInd, d_rowOffset, x, y):
+        i = cuda.grid(1) # type: ignore
+        if i < y.shape[0]:
+            acc = float32(0.0)
+            for j in range(d_rowOffset[i], d_rowOffset[i+1]):
+                acc += d_values[j] * x[d_colInd[j]]
+
+            y[i] = acc
+
+
+    with nvtx.annotate("Numba-SpMV: Value Init"):
+        u0, dx, num_steps = _init_heat_equation(args)
+        nx = args.grid_size
+        coeff = ALPHA*DT / dx**2
+        d_values, d_colInd, d_rowOffset = init_sparse_laplacian_array(nx, coeff)
+
+        a = cp.asarray(u0)
+        a = cp.ascontiguousarray(a).ravel()
+        b = cp.empty_like(a)
+
+        blocks = get_blocks(a.size)
+
+    with nvtx.annotate("SpMV: Warm-Up Kernel"):
+        kernel[blocks, TPB](d_values, d_colInd, d_rowOffset, a, b)
 
     start = cuda.event()
     end = cuda.event()
@@ -433,13 +537,16 @@ def numba_spmv(args, kernel_start_event):
     kernel_start_event.set()
     start.record()
 
-    # kernel[]()
+    with nvtx.annotate("SpMV: Main Kernel"):
+        for _ in range(num_steps):
+            kernel[blocks, TPB](d_values, d_colInd, d_rowOffset, a, b)
+            a, b = b, a
 
     end.record()
     end.synchronize()
 
     elapsed = cuda.event_elapsed_time(start, end)
-    # sum_total = .sum().item()
+    sum_total = cp.sum(a).item()
 
     return elapsed, sum_total
 
