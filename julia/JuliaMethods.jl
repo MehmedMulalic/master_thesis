@@ -13,6 +13,8 @@ const TypeAlias = Float32
 const CGTypeAlias = Float64
 const IntegerTypeAlias = Int32
 
+const TPB_3D = (4, 8, 8)
+
 const K_E   = 8.987551786214f9    # https://en.wikipedia.org/wiki/Coulomb%27s_law
 const ALPHA = 1.6563f-4
 const DT    = 0.0003f0
@@ -403,80 +405,66 @@ end
 Explicit 7-point stencil for the 3D heat equation.
 Assumes equal spacing in all three dimensions (dx=dy=dz). Will not work for unequal spacing.
 
-Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
+This implementation defines an explicit stencil kernel instead of defining a laplacian kernel and
+convolving the heat matrix.
 
-The stencil is calculated by convolving the laplacian kernel.
+Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
 Uses the 'reflect' mode as per defined Neumann boundary condition.
 """
 function julia_stencil(args)
-    A = 100.0f0                     # Peak temperature (°C)
-    sigma_initial = 0.2f            # Initial width (m)
-    alpha = 1.6563f-4               # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 
-    x0 = y0 = z0 = 0.5f             # Center
-    Lx = Ly = Lz = 1.0f0            # Domain limit (metres)
-    nx = ny = nz = args["grid-size"]
+    @printf("\nGrid size:    [%d, %d, %d]\n\n", args["grid-size"], args["grid-size"], args["grid-size"])
 
-    dx = Lx / (nx - 1)              # x spacing
-    dy = Ly / (ny - 1)              # y spacing
-    dz = Lz / (nz - 1)              # z spacing
-    dt = 3f-4                       # Time step (s)
-    t_final = 60                    # Final time step (s)
-    num_steps = round(Int32, t_final / dt)
+    function stencil_kernel!(u, u_step, N, coeff)
+        i = threadIdx.x + (blockIdx().x - 1)*blockDim().x
+        j = threadIdx.y + (blockIdx().y - 1)*blockDim().y
+        k = threadIdx.z + (blockIdx().z - 1)*blockDim().z
 
-    # Stability
-    r = alpha * dt / (dx^2)
-    if r > 1/6
-        throw(StabilityError("Unstable simulation; must be below 0.167. Current r: $(r)"))
+        if i <= N && j <= N && k <= N
+            # Neumann BC
+            ip = (i < N-1) ? i+1 : i
+            jp = (j < N-1) ? j+1 : j
+            kp = (k < N-1) ? k+1 : k
+            im = (i > 0) ? i-1 : i
+            jm = (j > 0) ? j-1 : j
+            km = (k > 0) ? k-1 : k
+
+            @inbounds begin
+                center    = u[i, j, k]
+                laplacian = u[ip, j, k] + u[im, j, k] + 
+                            u[i, jp, k] + u[i, jm, k] + 
+                            u[i, j, kp] + u[i, j, km] - 
+                            6.0f0 * center;
+
+                u_step[i, j, k] = center + (coeff * laplacian)
+            end
+        end
+        return nothing
     end
 
-    devx = CuArray{TypeAlias}(undef, nx)
-    devy = CuArray{TypeAlias}(undef, ny)
-    devz = CuArray{TypeAlias}(undef, nz)
-    devx .= range(0.0f0, Lx, nx)
-    devy .= range(0.0f0, Ly, ny)
-    devz .= range(0.0f0, Lz, nz)
-    
-    # NumPy's meshgrid equates to Julia's reshaping which is
-    # automatically broadcasted during u0 and frequency grid calculations.
-    X = reshape(devx, :, 1, 1)
-    Y = reshape(devy, 1, :, 1)
-    Z = reshape(devz, 1, 1, :)
 
-    # Laplacian kernel
-    kernel_array = CUDA.zeros(TypeAlias, 3, 3, 3)
+    @NVTX.range "Julia-Stencil: Value Init" begin
+        u, dx, num_steps = init_heat_equation(args)
+        N = args["grid_size"]^3
+        u_step = similar(u0)
+        coeff = ALPHA * DT / dx^2
+        blocks = cld.(N, TPB_3D)
+    end
 
-    # Above, below (z-axis)
-    kernel_array[0, 1, 1] = 1.0f0
-    kernel_array[2, 1, 1] = 1.0f0
+    @NVTX.range "Julia-Stencil: Warm-Up Kernel" begin
+        @cuda threads=THREADS_3D blocks=blocks stencil_kernel!(u, u_step, N, coeff)
+    end
 
-    # Up, down (y-axis)
-    kernel_array[1, 0, 1] = 1.0f0
-    kernel_array[1, 2, 1] = 1.0f0
-
-    # Left, right (x-axis)
-    kernel_array[1, 1, 0] = 1.0f0
-    kernel_array[1, 1, 2] = 1.0f0
-
-    # Center
-    kernel_array[1, 1, 1] = -6.0f0
-    kernel_array ./= dx^2
-
-    # Initial condition (Gaussian bump)
-    u0 = A .* exp.(
-        -(
-            (X .- x0).^2 .+
-            (Y .- y0).^2 .+
-            (Z .- z0).^2
-        ) ./ (2 * sigma_initial^2)
-    )
-
-    # Kernel
-    _ = kernel(u0, alpha, kernel_array, dt, num_steps)
-    u = kernel(u0, alpha, kernel_array, dt, num_steps)
+    @NVTX.range "Julia-Stencil: Main Kernel" begin
+        for _ in 1:num_steps
+            @cuda threads=TPB_3D blocks=blocks stencil_kernel!(u, u_step, N, coeff)
+            u, u_step = u_step, u
+        end
+    end
     
     return
 end
+
 
 if abspath(PROGRAM_FILE) == @__FILE__
     error("""
