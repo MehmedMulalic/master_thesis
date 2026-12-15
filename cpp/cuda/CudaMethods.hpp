@@ -5,6 +5,12 @@
 
 #include "ParsedArgs.hpp"
 
+struct HeatParams {
+    int num_steps;
+    float dx;
+    float* d_u0;
+};
+
 double cuda_monte_carlo(const ParsedArgs &args);
 double cuda_conjugate_gradient(const ParsedArgs &args);
 double cuda_dcs(const ParsedArgs &args);
