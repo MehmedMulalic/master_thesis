@@ -151,6 +151,14 @@ __global__ void dot_kernel(const float* x, const float* y, float* out, int n) {
         out[blockIdx.x] = sh[0];
 }
 
+__global__ void evolution_kernel(cufftReal* __restrict__ d_C, float coeff, int n, int elementCount) {
+    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    if (idx >= elementCount) return;
+
+    int kx = idx % n;
+    d_C[idx] *= expf(coeff * (cospif((float)kx / n) - 1.0f));
+}
+
 __global__ void fill_atoms(float* atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint32_t k1) {
     const uint32_t idx = threadIdx.x + blockIdx.x * blockDim.x;
     if (idx >= n) return;
