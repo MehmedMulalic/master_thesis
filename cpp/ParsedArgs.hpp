@@ -7,7 +7,7 @@
 struct ParsedArgs {
     std::string framework;
     std::string workload;
-    uint64_t seed = 42;
+    uint64_t seed = 42u;
     int N = 100;
     uint32_t maxiter = 5'000;
     double tol = 1e-10;

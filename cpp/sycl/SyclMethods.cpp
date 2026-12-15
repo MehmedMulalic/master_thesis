@@ -7,9 +7,6 @@
 #include <sycl/sycl.hpp>
 #include "SyclMethods.hpp"
 
-#define MAX_NNZ = 4'000'000'000     // 32GB VRAM
-#define K_E = 8.987551786214e9      // https://en.wikipedia.org/wiki/Coulomb%27s_law
-
 // Source:
 // https://rosettacode.org/wiki/Pseudo-random_numbers/Splitmix64
 inline std::uint64_t splitmix64(std::uint64_t x) {
