@@ -62,24 +62,12 @@ ParsedArgs parse_args(int argc, char** argv) {
 
     // Workload specific arguments
 
-    // Monte Carlo
+    // Conjugate Gradient
     parser.add_option(
         "--N", args.N,
-        "Problem size N for the Monte Carlo integration. Default is 100." //TODO: this needs to change
+        "Problem size N for the Monte Carlo integration. Default is 100."
     );
 
-    parser.add_option(
-        "--d", args.d,
-        "Dimension d for the Monte Carlo integration. Default is 50."
-    );
-
-    parser.add_option(
-        "--bound", args.bound,
-        "Domain bound used for volume for Monte Carlo. Default value is 6.0, "
-        "accurate enough for double-point floating values."
-    );
-
-    // Conjugate Gradient
     parser.add_option(
         "--maxiter", args.maxiter,
         "Maximum number of iterations for the Conjugate Gradient. "
@@ -91,7 +79,7 @@ ParsedArgs parse_args(int argc, char** argv) {
         "Convergence tolerance for the Conjugate Gradient. Default is 1e-10."
     );
 
-    // DCS
+    // DCS and Monte Carlo
     parser.add_option(
         "--particle-count", args.particle_count,
         "Amount of particles for the DCS. Default is 5,000."

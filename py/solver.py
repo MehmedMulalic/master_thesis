@@ -68,7 +68,7 @@ def parse_args():
 
     ### Workload specific arguments
 
-    # Monte Carlo
+    # Conjugate Gradient
     parser.add_argument(
         "--N",
         type=int,
@@ -76,22 +76,6 @@ def parse_args():
         help="Problem size N for the Monte Carlo integration. Default is 100.", #TODO this needs to change
     )
 
-    parser.add_argument(
-        "--d",
-        type=int,
-        default=50,
-        help="Dimension d for the Monte Carlo integration. Default is 50.",
-    )
-
-    parser.add_argument(
-        "--bound",
-        type=float,
-        default=6.0,
-        help="Domain bound used for volume for Monte Carlo. Default value is 6.0, " \
-            "accurate enough for double-point floating values.",
-    )
-
-    # Conjugate Gradient
     parser.add_argument(
         "--maxiter",
         type=int,
@@ -107,7 +91,7 @@ def parse_args():
         help="Convergence tolerance for the Conjugate Gradient. Default is 1e-10.",
     )
 
-    # DCS
+    # DCS and Monte Carlo
     parser.add_argument(
         "--particle-count",
         type=int,
@@ -130,7 +114,8 @@ def parse_args():
             "Default is 200.",
     )
 
-    parser.add_argument(
+    #TODO treba dodati seed argument
+    parser.add_argument( #? jel ovo za heat equation
         "--t-final",
         type=float,
         default=5,
