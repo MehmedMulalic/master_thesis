@@ -155,7 +155,7 @@ __global__ void fill_atoms(float* atoms, uint32_t n, uint32_t grid_size, uint32_
     const uint32_t idx = threadIdx.x + blockIdx.x * blockDim.x;
     if (idx >= n) return;
 
-    atom_t a = philox_atom(idx, grid_size, k0, k1);
+    atom32_t a = philox_atom32(idx, grid_size, k0, k1);
     atoms[4*idx + 0] = a.x;
     atoms[4*idx + 1] = a.y;
     atoms[4*idx + 2] = a.z;
