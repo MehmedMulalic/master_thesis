@@ -14,6 +14,8 @@
   #include <cstdint>
 #endif
 
+#pragma once
+
 struct u4_32     { uint32_t x, y, z, w; };
 struct u4_64     { uint64_t x, y, z, w; };
 struct atom32_t { uint32_t x, y, z; float q; };
