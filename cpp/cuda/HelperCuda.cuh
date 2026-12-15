@@ -263,7 +263,7 @@ __global__ void stencil_kernel(const T* __restrict__ u, T* __restrict__ u_step,
                         u[at(i, j, kp)] + u[at(i, j, km)] - 
                         T(6) * center;
     
-    u_step[i, j, k] = center + (coeff * laplacian);
+    u_step[at(i, j, k)] = center + (coeff * laplacian);
 }
 
 __global__ void unreordering_kernel(const cufftReal* __restrict__ v,
