@@ -9,7 +9,7 @@
 #include <vector>
 #include <cuda_runtime.h>
 #include <cufft.h>
-#include "philox.cuh"
+#include "Philox.cuh"
 
 #define TPB 256
 #define TPB_3D dim3(4, 8, 8)

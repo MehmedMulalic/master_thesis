@@ -23,7 +23,7 @@ K_E   = 8.987551786214e9    # https://en.wikipedia.org/wiki/Coulomb%27s_law
 ALPHA = 1.6563e-4           # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 DT    = 0.0003              # Time step (s)
 
-PHILOX = (Path(__file__).parent.parent / "common" / "philox.cuh").read_text()
+PHILOX = (Path(__file__).parent.parent / "common" / "Philox.cuh").read_text()
 FILL_KERNEL = r'''
 extern "C"
 __global__ void fill_atoms(float *atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint32_t k1) {
