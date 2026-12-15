@@ -14,6 +14,10 @@
   #include <cstdint>
 #endif
 
+#ifdef __CUDA_ARCH__
+  #include <cuda_runtime.h>
+#endif
+
 #pragma once
 
 struct u4_32     { uint32_t x, y, z, w; };
@@ -56,12 +60,6 @@ PHILOX_FN u4_32 philox4x32_10(uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3
 }
 
 PHILOX_FN u4_64 philox4x64_10(uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3, uint64_t k0, uint64_t k1) {
-    #if defined(__CUDA_ARCH__) && !defined(__CUDACC_RTC_INT128__)
-        #error "128 bit integer type is not supported";
-    #endif
-
-    using uint128_t = unsigned __int128;
-    
     const uint64_t M0 = 0xD2E7470EE14C6C93ULL;
     const uint64_t M1 = 0xCA5A826395121157ULL;
     const uint64_t W0 = 0x9E3779B97F4A7C15ULL;
@@ -69,13 +67,13 @@ PHILOX_FN u4_64 philox4x64_10(uint64_t c0, uint64_t c1, uint64_t c2, uint64_t c3
 
     for (int r = 0; r < 10; ++r) {
         #ifdef __CUDA_ARCH__
-            #include <device_functions.h>
-        
             uint64_t hi0 = __umul64hi(M0, c0);
             uint64_t hi1 = __umul64hi(M1, c2);
             uint64_t lo0 = M0 * c0;
             uint64_t lo1 = M1 * c2;
         #else
+            using uint128_t = unsigned __int128;
+
             uint128_t p0 = (uint128_t)M0 * c0;
             uint128_t p1 = (uint128_t)M1 * c2;
 
