@@ -189,41 +189,36 @@ __global__ void fill_atoms(float* atoms, uint32_t n, uint32_t grid_size, uint32_
     atoms[4*idx + 3] = a.q;
 }
 
-/*
- * From Makhoul, J.'s paper "A fast cosine transform in one and two dimensions",
- * C[k] represents DCT coefficients
- * V[k] represents DFT coefficients of v(n)
- * v(n) represents ordered y(n)
- * y(n) represents the extended input signal
-*/
-__global__ void idct_calc_vk(const cufftReal* __restrict__ C,
-                             cufftComplex* __restrict__ V,
-                             int N, int batch_size) {
+__global__ void fill_csr_kernel(int n, float coeff, const int* d_rowOffsets, int* d_colInd, float* d_values) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    int N = n*n*n;
+    if (idx < N) {
+        int k = idx % n;
+        int j = (idx / n) % n;
+        int i = idx / (n * n);
+        
+        int pos = d_rowOffsets[idx];
+        
+        #define WRITE_NEIGHBOR(ni, nj, nk, weight) \
+            d_colInd[pos] = (ni)*n*n + (nj)*n + (nk); \
+            d_values[pos] = weight * coeff; \
+            pos++;
 
-    int half = (N/2) + 1;
-    int max_idx = batch_size * half;
-    if (idx >= max_idx) return;
-
-    int batch_idx = idx / half;
-    int k = idx % half;
-    int base = batch_idx * N;
-
-    // (C[k] - jC[N-k]) => (a - jb)
-    float a = C[base + k]; // C[k]
-    float b = (k == 0) ? 0.0f : C[base + (N - k)]; // C[N-k]
-    
-    // from (27)
-    // W^{-k}_{4N} = e^jθ
-    // θ = kπ/2N
-    float s, c;
-    sincospif(k / (2.0f*N), &s, &c);
-
-    // from (28)
-    // V[k] = 1/2 e^jθ(a - jb) => 1/2(ac + bs + j(as - bc))
-    float real = 0.5f * (a*c + b*s);
-    float imag = 0.5f * (a*s - b*c);
-    V[idx] = make_cuFloatComplex(real, imag);
+        if (i > 0) { float w = (i == n-1) ? 2.0f : 1.0f; WRITE_NEIGHBOR(i-1, j, k, w); }
+        if (j > 0) { float w = (j == n-1) ? 2.0f : 1.0f; WRITE_NEIGHBOR(i, j-1, k, w); }
+        if (k > 0) { float w = (k == n-1) ? 2.0f : 1.0f; WRITE_NEIGHBOR(i, j, k-1, w); }
+        
+        // M = I + alpha*dt*L = 1 - 6*coeff.
+        d_colInd[pos] = idx; 
+        d_values[pos] = 1.0f - 6.0f * coeff;
+        pos++;
+        
+        if (k < n-1) { float w = (k == 0) ? 2.0f : 1.0f; WRITE_NEIGHBOR(i, j, k+1, w); }
+        if (j < n-1) { float w = (j == 0) ? 2.0f : 1.0f; WRITE_NEIGHBOR(i, j+1, k, w); }
+        if (i < n-1) { float w = (i == 0) ? 2.0f : 1.0f; WRITE_NEIGHBOR(i+1, j, k, w); }
+        
+        #undef WRITE_NEIGHBOR
+    }
 }
 
 __global__ void init_u0(float* u0, float Lx, int nx, float A, float x0, float sigma_initial) {
