@@ -68,6 +68,56 @@
 
 #endif
 
+
+__global__ void init_u0(float* u0, float Lx, int nx, float A, float x0, float sigma_initial) {
+    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    int N = nx*nx*nx;
+
+    if (idx >= N) return;
+    
+    int k = idx % nx;
+    int j = (idx / nx) % nx;
+    int i = idx / (nx*nx);
+    
+    float delta = Lx / (nx-1);
+    float dx = i*delta - x0;
+    float dy = j*delta - x0;
+    float dz = k*delta - x0;
+    
+    u0[idx] = A * expf(
+        -(dx*dx + dy*dy + dz*dz) /
+        (2.0f * sigma_initial * sigma_initial)
+    );
+}
+
+template <typename T>
+__global__ void stencil_kernel(const T* __restrict__ u, T* __restrict__ u_step,
+                               int N, T coeff) {
+    const int k = threadIdx.x + blockIdx.x * blockDim.x;
+    const int j = threadIdx.y + blockIdx.y * blockDim.y;
+    const int i = threadIdx.z + blockIdx.z * blockDim.z;
+
+    if (i >= N || j >= N || k >= N) return;
+
+    // Neumann BC
+    const int ip = (i < N-1) ? i+1 : i;
+    const int jp = (j < N-1) ? j+1 : j;
+    const int kp = (k < N-1) ? k+1 : k;
+    const int im = (i > 0) ? i-1 : i;
+    const int jm = (j > 0) ? j-1 : j;
+    const int km = (k > 0) ? k-1 : k;
+
+    auto at = [N](int a, int b, int c) { return N*(a*N + b) + c; };
+
+    const T center    = u[at(i, j, k)];
+    const T laplacian = u[at(ip, j, k)] + u[at(im, j, k)] + 
+                        u[at(i, jp, k)] + u[at(i, jm, k)] + 
+                        u[at(i, j, kp)] + u[at(i, j, km)] - 
+                        T(6) * center;
+    
+    u_step[at(i, j, k)] = center + (coeff * laplacian);
+}
+
 /*
  * SPECTRAL METHOD *
  * From Makhoul, J.'s paper "A fast cosine transform in one and two dimensions",
@@ -188,7 +238,7 @@ __global__ void unreordering_kernel(const cufftReal* __restrict__ v,
 }
 
 /*
- * SPARSE METHOD
+ * SPARSE METHOD *
 */
 
 //! ijk should be kji
@@ -210,65 +260,6 @@ __global__ void count_nnz_kernel(int n, int* d_count) {
 
         d_count[idx] = count;
     }
-}
-
-__global__ void dcs_kernel(float* atoms, float* result, uint32_t particle_count, uint32_t grid_size) {
-    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
-    int total = grid_size * grid_size * grid_size;
-    int stride = blockDim.x * gridDim.x;
-
-    for (int i = idx; i < total; i += stride) {
-        float gx = (float)(i % grid_size);
-        float gy = (float)((i / grid_size) % grid_size);
-        float gz = (float)(i / (grid_size*grid_size));
-
-        float potential = 0.0f;
-
-        for (int p = 0; p < particle_count; ++p) {
-            float dx = gx - atoms[4*p + 0];
-            float dy = gy - atoms[4*p + 1];
-            float dz = gz - atoms[4*p + 2];
-    
-            float r2 = dx*dx + dy*dy + dz*dz;
-            if (r2 > 0.0f) potential += atoms[4*p + 3] * rsqrtf(r2);
-        }
-
-        result[i] = K_E * potential;
-    }
-}
-
-__global__ void dot_kernel(const float* x, const float* y, float* out, int n) {
-    __shared__ float sh[TPB];
-    int tid    = threadIdx.x;
-    int idx    = threadIdx.x + blockIdx.x * blockDim.x;
-    int stride = gridDim.x * blockDim.x;
-
-    // Element wise multiplication
-    float acc = 0.0f;
-    for (; idx < n; idx += stride) acc += x[idx] * y[idx];
-    sh[tid] = acc;
-    __syncthreads();
-
-    // Sum reduction (tree-based approach)
-    for (int s = TPB / 2; s > 0; s >>= 1) {
-        if (tid < s)
-            sh[tid] += sh[tid + s];
-        __syncthreads();
-    }
-
-    if (tid == 0)
-        out[blockIdx.x] = sh[0];
-}
-
-__global__ void fill_atoms(float* atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint32_t k1) {
-    const uint32_t idx = threadIdx.x + blockIdx.x * blockDim.x;
-    if (idx >= n) return;
-
-    atom32_t a = philox_atom32(idx, grid_size, k0, k1);
-    atoms[4*idx + 0] = a.x;
-    atoms[4*idx + 1] = a.y;
-    atoms[4*idx + 2] = a.z;
-    atoms[4*idx + 3] = a.q;
 }
 
 __global__ void fill_csr_kernel(int n, float coeff, const int* d_rowOffsets, int* d_colInd, float* d_values) {
@@ -303,58 +294,72 @@ __global__ void fill_csr_kernel(int n, float coeff, const int* d_rowOffsets, int
     }
 }
 
-__global__ void init_u0(float* u0, float Lx, int nx, float A, float x0, float sigma_initial) {
+/*
+ * DCS METHOD *
+*/
+
+__global__ void dcs_kernel(float* atoms, float* result, uint32_t particle_count, uint32_t grid_size) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
-    int N = nx*nx*nx;
+    int total = grid_size * grid_size * grid_size;
+    int stride = blockDim.x * gridDim.x;
 
-    if (idx >= N) return;
+    for (int i = idx; i < total; i += stride) {
+        float gx = (float)(i % grid_size);
+        float gy = (float)((i / grid_size) % grid_size);
+        float gz = (float)(i / (grid_size*grid_size));
+
+        float potential = 0.0f;
+
+        for (int p = 0; p < particle_count; ++p) {
+            float dx = gx - atoms[4*p + 0];
+            float dy = gy - atoms[4*p + 1];
+            float dz = gz - atoms[4*p + 2];
     
-    int k = idx % nx;
-    int j = (idx / nx) % nx;
-    int i = idx / (nx*nx);
-    
-    float delta = Lx / (nx-1);
-    float dx = i*delta - x0;
-    float dy = j*delta - x0;
-    float dz = k*delta - x0;
-    
-    u0[idx] = A * expf(
-        -(dx*dx + dy*dy + dz*dz) /
-        (2.0f * sigma_initial * sigma_initial)
-    );
+            float r2 = dx*dx + dy*dy + dz*dz;
+            if (r2 > 0.0f) potential += atoms[4*p + 3] * rsqrtf(r2);
+        }
+
+        result[i] = K_E * potential;
+    }
 }
 
-template <typename T>
-__global__ void stencil_kernel(const T* __restrict__ u, T* __restrict__ u_step,
-                               int N, T coeff) {
-    const int k = threadIdx.x + blockIdx.x * blockDim.x;
-    const int j = threadIdx.y + blockIdx.y * blockDim.y;
-    const int i = threadIdx.z + blockIdx.z * blockDim.z;
+__global__ void fill_atoms(float* atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint32_t k1) {
+    const uint32_t idx = threadIdx.x + blockIdx.x * blockDim.x;
+    if (idx >= n) return;
 
-    if (i >= N || j >= N || k >= N) return;
-
-    // Neumann BC
-    const int ip = (i < N-1) ? i+1 : i;
-    const int jp = (j < N-1) ? j+1 : j;
-    const int kp = (k < N-1) ? k+1 : k;
-    const int im = (i > 0) ? i-1 : i;
-    const int jm = (j > 0) ? j-1 : j;
-    const int km = (k > 0) ? k-1 : k;
-
-    auto at = [N](int a, int b, int c) { return N*(a*N + b) + c; };
-
-    const T center    = u[at(i, j, k)];
-    const T laplacian = u[at(ip, j, k)] + u[at(im, j, k)] + 
-                        u[at(i, jp, k)] + u[at(i, jm, k)] + 
-                        u[at(i, j, kp)] + u[at(i, j, km)] - 
-                        T(6) * center;
-    
-    u_step[at(i, j, k)] = center + (coeff * laplacian);
+    atom32_t a = philox_atom32(idx, grid_size, k0, k1);
+    atoms[4*idx + 0] = a.x;
+    atoms[4*idx + 1] = a.y;
+    atoms[4*idx + 2] = a.z;
+    atoms[4*idx + 3] = a.q;
 }
 
+/*
+ * CG METHOD *
+*/
 
+__global__ void dot_kernel(const float* x, const float* y, float* out, int n) {
+    __shared__ float sh[TPB];
+    int tid    = threadIdx.x;
+    int idx    = threadIdx.x + blockIdx.x * blockDim.x;
+    int stride = gridDim.x * blockDim.x;
 
+    // Element wise multiplication
+    float acc = 0.0f;
+    for (; idx < n; idx += stride) acc += x[idx] * y[idx];
+    sh[tid] = acc;
+    __syncthreads();
 
+    // Sum reduction (tree-based approach)
+    for (int s = TPB / 2; s > 0; s >>= 1) {
+        if (tid < s)
+            sh[tid] += sh[tid + s];
+        __syncthreads();
+    }
+
+    if (tid == 0)
+        out[blockIdx.x] = sh[0];
+}
 
 
 bool allclose(const std::vector<float>& a, const std::vector<float>& b, 
