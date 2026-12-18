@@ -47,11 +47,11 @@ float get_sum(float *d_in, int n) {
 void dctn(float* d_u0, float* d_orderedInput, cufftComplex* d_Y, cufftReal* d_C, cufftHandle &planR2C,
           int blocks, int n, int batch, int elementCount) {
     // Forward DCT
-    // 1. Reorder data y(n)
+    // 1. Reorder data v(n)
     reordering_kernel<<<blocks, TPB>>>(d_u0, d_orderedInput, n, batch, elementCount);
     CHECK_CUDA_KERNEL();
 
-    // 2. FFT Y[k]
+    // 2. FFT V[k]
     CHECK_CUFFT(cufftExecR2C(planR2C, d_orderedInput, d_Y));
 
     // 3. Forward phase correction C[k]
@@ -304,7 +304,8 @@ double cuda_spmv(const ParsedArgs &args) {
         cudaMemcpy(d_csrRowOffsets + N, &nnz, sizeof(int), cudaMemcpyHostToDevice);
 
         // M = I + (ALPHA * DT * L)
-        fill_csr_kernel<<<blocks, TPB>>>(n, params.dx, ALPHA, DT, d_csrRowOffsets, d_csrColInd, d_csrValues);
+        float coeff = ALPHA * DT * params.dx;
+        fill_csr_kernel<<<blocks, TPB>>>(n, coeff, d_csrRowOffsets, d_csrColInd, d_csrValues);
         CHECK_CUDA_KERNEL();
 
         // SpMV init
