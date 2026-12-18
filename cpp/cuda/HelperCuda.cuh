@@ -59,11 +59,11 @@
 }
 
 #define GET_BLOCKS(size) (((size) + TPB - 1) / TPB)
-#define GET_3D_BLOCKS(grid_size) \
-    dim3( \
-        ((grid_size) + TPB - 1) / TPB, \
-        ((grid_size) + TPB - 1) / TPB, \
-        ((grid_size) + TPB - 1) / TPB \
+#define GET_3D_BLOCKS(grid_size)                                               \
+    dim3(                                                                      \
+        ((grid_size) + TPB - 1) / TPB,                                         \
+        ((grid_size) + TPB - 1) / TPB,                                         \
+        ((grid_size) + TPB - 1) / TPB                                          \
     )
 
 #endif
