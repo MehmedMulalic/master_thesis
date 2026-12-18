@@ -7,7 +7,7 @@
 */
 
 #include "CudaMethods.hpp"
-#include "HelperCuda.cuh"
+#include "CudaMethods.cuh"
 #include "ParsedArgs.hpp"
 #include <iostream>
 #include <cuda_runtime.h>
