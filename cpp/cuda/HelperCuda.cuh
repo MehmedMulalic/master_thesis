@@ -68,6 +68,130 @@
 
 #endif
 
+/*
+ * SPECTRAL METHOD *
+ * From Makhoul, J.'s paper "A fast cosine transform in one and two dimensions",
+ * DOI: 10.1109/TASSP.1980.1163351
+ * 
+ * C[k] represents DCT coefficients
+ * V[k] represents DFT coefficients of v(n)
+ * v(n) represents ordered y(n)
+ * y(n) represents the extended input signal x(n)
+*/
+// Complex DFT X[k] and real DCT C[k]
+__global__ void dct_phase_correction(const cufftComplex* __restrict__ V,
+                                     cufftReal* __restrict__ C,
+                                     int N, int elementCount) {
+    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    if (idx >= elementCount) return;
+
+    int batch_idx = idx / N;
+    int k = idx % N;
+    int half = (N/2) + 1;
+
+    int v_idx;
+    bool use_conj = false;
+    if (k <= N / 2) {
+        v_idx = (batch_idx*half) + k;
+    } else {
+        // From (25)
+        // V[n-k] = V*[k]
+        v_idx = (batch_idx*half) + N - k;
+        use_conj = true;
+    }
+
+    cufftComplex v = V[v_idx];
+    if (use_conj) v.y = -v.y; // From (27)
+
+    // From (19a)
+    // W^{k}_{4N} = e^-jθ, where
+    // θ = kπ/2N
+    float s, c;
+    sincospif(k / (2.0f*N), &s, &c);
+
+    C[idx] = 2.0f * (v.x * c + v.y * s); // C[k] = 2 * real part
+}
+
+__global__ void evolution_kernel(cufftReal* __restrict__ d_C, float coeff, int n, int elementCount) {
+    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    if (idx >= elementCount) return;
+
+    int kx = idx % n;
+    d_C[idx] *= expf(coeff * (cospif((float)kx / n) - 1.0f));
+}
+
+__global__ void idct_calc_vk(const cufftReal* __restrict__ C,
+                             cufftComplex* __restrict__ V,
+                             int N, int batch_size) {
+    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
+
+    int half = (N/2) + 1;
+    int max_idx = batch_size * half;
+    if (idx >= max_idx) return;
+
+    int batch_idx = idx / half;
+    int k = idx % half;
+    int base = batch_idx * N;
+
+    // (C[k] - jC[N-k]) => (a - jb)
+    float a = C[base + k]; // C[k]
+    float b = (k == 0) ? 0.0f : C[base + (N - k)]; // C[N-k]
+    
+    // from (27)
+    // W^{-k}_{4N} = e^jθ
+    // θ = kπ/2N
+    float s, c;
+    sincospif(k / (2.0f*N), &s, &c);
+
+    // from (28)
+    // V[k] = 1/2 e^jθ(a - jb) => 1/2(ac + bs + j(as - bc))
+    float real = 0.5f * (a*c + b*s);
+    float imag = 0.5f * (a*s - b*c);
+    V[idx] = make_cuFloatComplex(real, imag);
+}
+
+__global__ void reordering_kernel(const cufftReal* __restrict__ x,
+                                 cufftReal* __restrict__ v,
+                                 int N, int stride, int elementCount) {
+    const int idx = threadIdx.x + blockIdx.x * blockDim.x; // idx = x*YZ + y*Z + z;
+    if (idx >= elementCount) return;
+    
+    int n    = (idx / stride) % N; // n    = y
+    int base = idx - (n * stride); // base = idx - y*Z = x*YZ + z
+    int half = (N + 1) / 2;
+
+    int src = (n < half) ? 2*n : 2*N - 2*n - 1;
+
+    v[idx] = x[base + src*stride];
+}
+
+__global__ void scaling_kernel(float* data, int element_count, float scale) {
+    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    const int stride = blockDim.x * gridDim.x;
+    for (auto i = idx; i < element_count; i += stride) {
+        data[i] *= scale;
+    }
+}
+
+__global__ void unreordering_kernel(const cufftReal* __restrict__ v,
+                                    cufftReal* __restrict__ x,
+                                    int N, int stride, int elementCount) {
+    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
+    if (idx >= elementCount) return;
+
+    int n    = (idx / stride) % N;
+    int base = idx - (n * stride);
+
+    int src = (n % 2 == 0) ? n/2 : N-1 - ((n-1) / 2);
+
+    x[idx] = v[base + src*stride];
+}
+
+/*
+ * SPARSE METHOD
+*/
+
+//! ijk should be kji
 __global__ void count_nnz_kernel(int n, int* d_count) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     int N = n*n*n;
@@ -113,40 +237,6 @@ __global__ void dcs_kernel(float* atoms, float* result, uint32_t particle_count,
     }
 }
 
-// Complex DFT X[k] and real DCT C[k]
-__global__ void dct_phase_correction(const cufftComplex* __restrict__ V,
-                                     cufftReal* __restrict__ C,
-                                     int N, int elementCount) {
-    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
-    if (idx >= elementCount) return;
-
-    int batch_idx = idx / N;
-    int k = idx % N;
-    int half = (N/2) + 1;
-
-    int v_idx;
-    bool use_conj = false;
-    if (k <= N / 2) {
-        v_idx = (batch_idx*half) + k;
-    } else {
-        // From (25)
-        // V[n-k] = V*[k]
-        v_idx = (batch_idx*half) + N - k;
-        use_conj = true;
-    }
-
-    cufftComplex v = V[v_idx];
-    if (use_conj) v.y = -v.y; // From (27)
-
-    // From (19a)
-    // W^{k}_{4N} = e^-jθ, where
-    // θ = kπ/2N
-    float s, c;
-    sincospif(k / (2.0f*N), &s, &c);
-
-    C[idx] = 2.0f * (v.x * c + v.y * s); // C[k] = 2 * real part
-}
-
 __global__ void dot_kernel(const float* x, const float* y, float* out, int n) {
     __shared__ float sh[TPB];
     int tid    = threadIdx.x;
@@ -168,14 +258,6 @@ __global__ void dot_kernel(const float* x, const float* y, float* out, int n) {
 
     if (tid == 0)
         out[blockIdx.x] = sh[0];
-}
-
-__global__ void evolution_kernel(cufftReal* __restrict__ d_C, float coeff, int n, int elementCount) {
-    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
-    if (idx >= elementCount) return;
-
-    int kx = idx % n;
-    d_C[idx] *= expf(coeff * (cospif((float)kx / n) - 1.0f));
 }
 
 __global__ void fill_atoms(float* atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint32_t k1) {
@@ -242,29 +324,6 @@ __global__ void init_u0(float* u0, float Lx, int nx, float A, float x0, float si
     );
 }
 
-__global__ void reordering_kernel(const cufftReal* __restrict__ x,
-                                 cufftReal* __restrict__ v,
-                                 int N, int stride, int elementCount) {
-    const int idx = threadIdx.x + blockIdx.x * blockDim.x; // idx = x*YZ + y*Z + z;
-    if (idx >= elementCount) return;
-    
-    int n    = (idx / stride) % N; // n    = y
-    int base = idx - (n * stride); // base = idx - y*Z = x*YZ + z
-    int half = (N + 1) / 2;
-
-    int src = (n < half) ? 2*n : 2*N - 2*n - 1;
-
-    v[idx] = x[base + src*stride];
-}
-
-__global__ void scaling_kernel(float* data, int element_count, float scale) {
-    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
-    const int stride = blockDim.x * gridDim.x;
-    for (auto i = idx; i < element_count; i += stride) {
-        data[i] *= scale;
-    }
-}
-
 template <typename T>
 __global__ void stencil_kernel(const T* __restrict__ u, T* __restrict__ u_step,
                                int N, T coeff) {
@@ -293,19 +352,9 @@ __global__ void stencil_kernel(const T* __restrict__ u, T* __restrict__ u_step,
     u_step[at(i, j, k)] = center + (coeff * laplacian);
 }
 
-__global__ void unreordering_kernel(const cufftReal* __restrict__ v,
-                                    cufftReal* __restrict__ x,
-                                    int N, int stride, int elementCount) {
-    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
-    if (idx >= elementCount) return;
 
-    int n    = (idx / stride) % N;
-    int base = idx - (n * stride);
 
-    int src = (n % 2 == 0) ? n/2 : N-1 - ((n-1) / 2);
 
-    x[idx] = v[base + src*stride];
-}
 
 
 bool allclose(const std::vector<float>& a, const std::vector<float>& b, 
