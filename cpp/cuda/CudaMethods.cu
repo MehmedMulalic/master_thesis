@@ -64,7 +64,7 @@ void idctn(float *d_u0, float *d_orderedInput, cufftReal *d_C, cufftComplex *d_V
           int blocks, int blocks_fft, int n, int batch, int elementCount) {
     // iDCT
     // 1. Calculate V[k]
-    idct_calc_vk<<<blocks_fft, TPB>>>(d_C, d_V, n, batch, elementCount);
+    idct_calc_vk<<<blocks_fft, TPB>>>(d_C, d_V, n, batch);
     CHECK_CUDA_KERNEL();
     
     // 2. iFFT
