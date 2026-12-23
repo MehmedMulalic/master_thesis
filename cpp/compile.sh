@@ -3,6 +3,7 @@ set -Eeuo pipefail
 trap 'echo "ERROR: Command failed on line $LINENO: $BASH_COMMAND" >&2' ERR
 
 ROOT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd $ROOT_PATH/cpp
 
 spack env activate thesis-sycl
 

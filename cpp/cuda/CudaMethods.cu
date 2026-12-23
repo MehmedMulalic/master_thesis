@@ -304,7 +304,7 @@ double cuda_spmv(const ParsedArgs &args) {
         cudaMemcpy(d_csrRowOffsets + N, &nnz, sizeof(int), cudaMemcpyHostToDevice);
 
         // M = I + (ALPHA * DT * L)
-        float coeff = ALPHA * DT * params.dx;
+        float coeff = ALPHA * DT / (params.dx * params.dx);
         fill_csr_kernel<<<blocks, TPB>>>(n, coeff, d_csrRowOffsets, d_csrColInd, d_csrValues);
         CHECK_CUDA_KERNEL();
 
@@ -405,7 +405,7 @@ double cuda_stencil(const ParsedArgs &args) {
 
         float *dU_warmup;
         CHECK_CUDA(cudaMalloc(&dU_warmup, sizeof(float) * elementCount));
-        CHECK_CUDA(cudaMemcpy(dU_warmup, params.d_u0, elementCount, cudaMemcpyDeviceToDevice));
+        CHECK_CUDA(cudaMemcpy(dU_warmup, params.d_u0, sizeof(float) * elementCount, cudaMemcpyDeviceToDevice));
     nvtxRangePop();
         
     nvtxRangePushA("CUDA-Stencil: Warm-Up Kernel");

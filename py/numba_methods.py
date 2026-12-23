@@ -496,7 +496,7 @@ def numba_spmv(args, kernel_start_event):
         count_nnz_kernel[blocks, TPB](n, d_counts)
         d_counts = cp.asarray(d_counts)
 
-        d_rowOffset = cp.empty(N+1, dtype=INTEGER_TYPE)
+        d_rowOffset = cp.zeros(N+1, dtype=INTEGER_TYPE)
         cp.cumsum(d_counts, dtype=INTEGER_TYPE, out=d_rowOffset[1:])
         nnz = int(d_rowOffset[-1])
 
