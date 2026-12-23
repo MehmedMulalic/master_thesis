@@ -4,20 +4,7 @@ import numpy as np
 from pathlib import Path
 from exceptions import StabilityException, ConvergenceException
 
-TYPE_ALIAS    = cp.float32
-CG_TYPE_ALIAS = cp.float64
-
-INTEGER_TYPE = {
-    cp.float16: cp.int16,
-    cp.float32: cp.int32,
-    cp.float64: cp.int64
-}[TYPE_ALIAS]
-
-SIZEOF_TYPE = {
-    cp.float16: 2,
-    cp.float32: 4,
-    cp.float64: 8
-}[TYPE_ALIAS]
+FLOAT_TYPE_ALIAS = cp.float64
 
 K_E   = 8.987551786214e9    # https://en.wikipedia.org/wiki/Coulomb%27s_law
 ALPHA = 1.6563e-4           # Thermal diffusivity of pure silver (99.9%) (m^2/s)
@@ -26,11 +13,11 @@ DT    = 0.0003              # Time step (s)
 PHILOX = (Path(__file__).parent.parent / "common" / "Philox.cuh").read_text()
 FILL_KERNEL = r'''
 extern "C"
-__global__ void fill_atoms(float *atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint32_t k1) {
-    uint32_t i = threadIdx.x + blockIdx.x * blockDim.x;
+__global__ void fill_atoms(double *atoms, uint64_t n, uint64_t grid_size, uint64_t k0, uint64_t k1) {
+    uint64_t i = threadIdx.x + blockIdx.x * blockDim.x;
     if (i >= n) return;
     
-    atom32_t a = philox_atom32(i, grid_size, k0, k1);
+    atom32_t a = philox_atom64(i, grid_size, k0, k1);
     atoms[4*i + 0] = a.x;
     atoms[4*i + 1] = a.y;
     atoms[4*i + 2] = a.z;
@@ -38,7 +25,7 @@ __global__ void fill_atoms(float *atoms, uint32_t n, uint32_t grid_size, uint32_
 }
 '''
 # Disable fused multiply-add to match other frameworks
-fill = cp.RawKernel(PHILOX + FILL_KERNEL, "fill_atoms", options=("--fmad=false", "--device-int128",))
+fill = cp.RawKernel(PHILOX + FILL_KERNEL, "fill_atoms")
 
 def _init_heat_equation(args, stability=True):
     """
@@ -65,15 +52,15 @@ def _init_heat_equation(args, stability=True):
     if (r > 1/6) and stability:     # Coefficient for 3D space
         raise StabilityException(f"Unstable simulation; must be below 0.167. Current r: {r}")
 
-    x = cp.linspace(0.0, Lx, nx, dtype=TYPE_ALIAS)
-    y = cp.linspace(0.0, Ly, ny, dtype=TYPE_ALIAS)
-    z = cp.linspace(0.0, Lz, nz, dtype=TYPE_ALIAS)
+    x = cp.linspace(0.0, Lx, nx, dtype=FLOAT_TYPE_ALIAS)
+    y = cp.linspace(0.0, Ly, ny, dtype=FLOAT_TYPE_ALIAS)
+    z = cp.linspace(0.0, Lz, nz, dtype=FLOAT_TYPE_ALIAS)
     X = x[:, None, None] # type: ignore
     Y = y[None, :, None] # type: ignore
     Z = z[None, None, :] # type: ignore
 
     # Initial condition (Gaussian bump)
-    u0 = A * cp.exp( -((X - x0)**2 + (Y - y0)**2 + (Z - z0)**2) / (2.0 * sigma_initial**2) , dtype=TYPE_ALIAS)
+    u0 = A * cp.exp( -((X - x0)**2 + (Y - y0)**2 + (Z - z0)**2) / (2.0 * sigma_initial**2) , dtype=FLOAT_TYPE_ALIAS)
 
     return u0, dx, num_steps
 
@@ -153,8 +140,8 @@ def cupy_conjugate_gradient(args, kernel_start_event):
         # Laplacian representation with spacing h
         # -d^2u/dx^2 = -u[i-1] + 2u[i] - u[i+1], thus off-diagonals are -1 and diagonals are 2
         h         = 1.0 / (args.N + 1)
-        main_diag = 2.0 * cp.ones(args.N, dtype=CG_TYPE_ALIAS)
-        off_diag  = -1.0 * cp.ones(args.N - 1, dtype=CG_TYPE_ALIAS)
+        main_diag = 2.0 * cp.ones(args.N, dtype=FLOAT_TYPE_ALIAS)
+        off_diag  = -1.0 * cp.ones(args.N - 1, dtype=FLOAT_TYPE_ALIAS)
 
         # A = -d^2/dx^2; Au = -d^2u/dx^2
         A = sparse_diags([off_diag, main_diag, off_diag], offsets=[-1, 0, 1], format="csr")
@@ -162,7 +149,7 @@ def cupy_conjugate_gradient(args, kernel_start_event):
 
         # Grid skips the 0 boundary values
         # Au = sin(pi * x); b = sin(pi * x); Au = b
-        grid = cp.linspace(0, 1, args.N + 2, dtype=CG_TYPE_ALIAS)[1:-1]
+        grid = cp.linspace(0, 1, args.N + 2, dtype=FLOAT_TYPE_ALIAS)[1:-1]
         b = cp.sin(cp.pi * grid)
 
     with nvtx.annotate("CuPy-CG: Warm-Up Kernel"):
@@ -193,7 +180,7 @@ def cupy_conjugate_gradient(args, kernel_start_event):
 
     return elapsed, total_sum
 
-def cupy_dcs(args, kernel_start_event):
+def cupy_dcs(args, kernel_start_event): #! 64 bit
     """
     Implementation of the Direct Coulomb Summation.
     Due to a large 3D grid, batch processing is required with a default batch size of 65,536.
@@ -216,14 +203,14 @@ def cupy_dcs(args, kernel_start_event):
         Utilizes the Philox4x32-10 RNG to define seeded deterministic values directly on the device.
         Returns the device pointer.
         """
-        d_atoms = cp.empty((n, 4), dtype=TYPE_ALIAS)
+        d_atoms = cp.empty((n, 4), dtype=FLOAT_TYPE_ALIAS)
 
         tpb = 256
         bpg = (n + tpb - 1) // tpb
         seed_lo = seed & 0xFFFFFFFF
         seed_hi = seed >> 32
-        fill((bpg,), (tpb,), (d_atoms, np.uint32(n), np.uint32(grid_size),
-            np.uint32(seed_lo), np.uint32(seed_hi)))
+        fill((bpg,), (tpb,), (d_atoms, np.uint64(n), np.uint64(grid_size),
+            np.uint64(seed_lo), np.uint64(seed_hi)))
 
         return d_atoms
 
@@ -231,14 +218,14 @@ def cupy_dcs(args, kernel_start_event):
         nx = ny = nz = args.grid_size
         total = nx * ny * nz
         
-        result = cp.empty(total, dtype=TYPE_ALIAS)
+        result = cp.empty(total, dtype=FLOAT_TYPE_ALIAS)
         pos, q = atoms[:, :3], atoms[:, 3]
 
         for start in range(0, total, chunk):
-            idx = cp.arange(start, min(start + chunk, total), dtype=INTEGER_TYPE)
-            gx = (idx % nx).astype(TYPE_ALIAS)
-            gy = ((idx // nx) % ny).astype(TYPE_ALIAS)
-            gz = (idx // (nx * ny)).astype(TYPE_ALIAS)
+            idx = cp.arange(start, min(start + chunk, total))
+            gx = (idx % nx).astype(FLOAT_TYPE_ALIAS)
+            gy = ((idx // nx) % ny).astype(FLOAT_TYPE_ALIAS)
+            gz = (idx // (nx * ny)).astype(FLOAT_TYPE_ALIAS)
 
             # Broadcasting: shape (chunk_size, 1) - shape (1, particle_count)
             # shape (chunk_size, particle_count)
@@ -250,7 +237,7 @@ def cupy_dcs(args, kernel_start_event):
             mask = r > 0
             q_broadcast = cp.broadcast_to(q[None, :], r.shape)
 
-            contrib = cp.zeros_like(r, dtype=TYPE_ALIAS)
+            contrib = cp.zeros_like(r, dtype=FLOAT_TYPE_ALIAS)
             contrib[mask] = q_broadcast[mask] / r[mask]
 
             result[start:start + len(idx)] = k_e * contrib.sum(axis=1)
@@ -312,9 +299,9 @@ def cupy_spectral(args, kernel_start_event):
         N = args.grid_size
 
         # Frequency grid
-        kx = cp.pi * cp.arange(N, dtype=TYPE_ALIAS) / N
-        ky = cp.pi * cp.arange(N, dtype=TYPE_ALIAS) / N
-        kz = cp.pi * cp.arange(N, dtype=TYPE_ALIAS) / N
+        kx = cp.pi * cp.arange(N, dtype=FLOAT_TYPE_ALIAS) / N
+        ky = cp.pi * cp.arange(N, dtype=FLOAT_TYPE_ALIAS) / N
+        kz = cp.pi * cp.arange(N, dtype=FLOAT_TYPE_ALIAS) / N
         KX = kx[:, None, None] # type: ignore
         KY = ky[None, :, None] # type: ignore
         KZ = kz[None, None, :] # type: ignore
@@ -362,16 +349,16 @@ def cupy_spmv(args, kernel_start_event):
     print(f"\nGrid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]\n")
 
     def init_sparse_laplacian_array(n, dx):
-        lower  = cp.ones(n-1, dtype=TYPE_ALIAS)
-        middle = cp.full(n, -2.0, dtype=TYPE_ALIAS)
-        upper  = cp.ones(n-1, dtype=TYPE_ALIAS)
+        lower  = cp.ones(n-1, dtype=FLOAT_TYPE_ALIAS)
+        middle = cp.full(n, -2.0, dtype=FLOAT_TYPE_ALIAS)
+        upper  = cp.ones(n-1, dtype=FLOAT_TYPE_ALIAS)
 
-        # Neumann BC
+        # Neumann BC #! THIS NEES TO CHANGE TO MIDDLE, WHY?
         lower[-1] = cp.float32(2.0)
         upper[0]  = cp.float32(2.0)
         
-        D = diags([lower, middle, upper], [-1, 0, 1], shape=(n, n), format="csr", dtype=TYPE_ALIAS)
-        I = identity(n, format="csr", dtype=TYPE_ALIAS)
+        D = diags([lower, middle, upper], [-1, 0, 1], shape=(n, n), format="csr", dtype=FLOAT_TYPE_ALIAS)
+        I = identity(n, format="csr", dtype=FLOAT_TYPE_ALIAS)
 
         L = (
             kron(kron(D, I), I) +
@@ -394,7 +381,7 @@ def cupy_spmv(args, kernel_start_event):
 
     with nvtx.annotate("CuPy-SpMV: Matrix-Vector Calculations"):
         u0 = cp.ravel(u0)
-        I = identity(N, format="csr", dtype=TYPE_ALIAS)
+        I = identity(N, format="csr", dtype=FLOAT_TYPE_ALIAS)
         M = I + (ALPHA * DT * L)
     
     with nvtx.annotate("CuPy-SpMV: Warm-Up Kernel"):
@@ -435,7 +422,7 @@ def cupy_stencil(args, kernel_start_event):
     print(f"Grid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]\n")
 
     def init_laplacian_array(dx):
-        kernel_array = cp.zeros((3, 3, 3), dtype=TYPE_ALIAS)
+        kernel_array = cp.zeros((3, 3, 3), dtype=FLOAT_TYPE_ALIAS)
 
         # Above, below (z-axis)
         kernel_array[0, 1, 1] = 1.0

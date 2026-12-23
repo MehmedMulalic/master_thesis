@@ -1,9 +1,9 @@
 """
-This module is explicitly defined for single-point precision float32.
+This module is explicitly defined for FP64 double-point precision.
 It defines functions to mimic NumPy's syntax.
 """
 
-from numba import cuda, float32, float64
+from numba import cuda, float64
 from numba.cuda.cudadrv.devicearray import DeviceNDArray
 from scipy.sparse import dia_matrix
 from numba_config import *
@@ -28,20 +28,20 @@ def compute_k_squared_kernel(KX, KY, KZ, dx, out):
 
     if i < out.shape[0] and j < out.shape[1] and k < out.shape[2]:
         out[i, j, k] = (
-            float32(2.0) * (math.cos(KX[i, j, k]) - float32(1.0)) / (dx**2) +
-            float32(2.0) * (math.cos(KY[i, j, k]) - float32(1.0)) / (dx**2) +
-            float32(2.0) * (math.cos(KZ[i, j, k]) - float32(1.0)) / (dx**2)
+            2.0 * (math.cos(KX[i, j, k]) - 1.0) / (dx**2) +
+            2.0 * (math.cos(KY[i, j, k]) - 1.0) / (dx**2) +
+            2.0 * (math.cos(KZ[i, j, k]) - 1.0) / (dx**2)
         )
 
 @cuda.jit
 def dot_kernel32(x, y, out):
-    sh     = cuda.shared.array(TPB, float32)
+    sh     = cuda.shared.array(TPB, float64)
     tid    = cuda.threadIdx.x
     i      = cuda.grid(1) # type: ignore
     stride = cuda.gridsize(1)
 
     # Element wise multiplication
-    acc = float32(0.0)
+    acc = 0.0
     while i < x.size:
         acc += x[i] * y[i]
         i += stride
@@ -99,7 +99,7 @@ def init_gaussian_kernel(X, Y, Z, u0, A, x0, sigma_initial):
         dy = Y[i, j, k] - x0
         dz = Z[i, j, k] - x0
 
-        u0[i, j, k] = A * math.exp( -(dx**2 + dy**2 + dz**2) / (float32(2.0) * sigma_initial**2))    
+        u0[i, j, k] = A * math.exp( -(dx**2 + dy**2 + dz**2) / (2.0 * sigma_initial**2))    
 
 @cuda.jit
 def linspace_kernel(start, stop, num, out):
@@ -140,16 +140,16 @@ def calculate_bpg(
     return tuple(math.ceil(s / t) for s, t in zip(shape, tpb))
 
 def arange(stop):
-    d_out = cuda.device_array(stop, dtype=np.float32)
+    d_out = cuda.device_array(stop)
     bpg = calculate_bpg(stop, TPB)
     arange_kernel[bpg, TPB](stop, d_out)
 
     return d_out
 
-def axpy(a: float, x, y, dtype):
+def axpy(a: float, x, y):
     x_out = cuda.to_device(x)
     y_out = cuda.to_device(y)
-    d_out = cuda.device_array(y.size, dtype=dtype)
+    d_out = cuda.device_array(y.size)
     
     bpg = calculate_bpg(y.shape, TPB)
     axpy_kernel[bpg, TPB](a, x_out, y_out, d_out)
@@ -157,13 +157,13 @@ def axpy(a: float, x, y, dtype):
     return d_out.copy_to_host()
 
 def compute_k_squared(KX, KY, KZ, dx):
-    d_out = cuda.device_array(KX.shape, dtype=np.float32)
+    d_out = cuda.device_array(KX.shape)
     bpg = calculate_bpg(KX.shape, TPB_3D)
     compute_k_squared_kernel[bpg, TPB_3D](KX, KY, KZ, dx, d_out)
 
     return d_out
 
-def dot(A, B, dtype):
+def dot(A, B):
     """
     The dot product can be defined naively through two kernels:
         1. Element multiplication kernel. O(3N) : out[i] = a[i] * b[i]; 0 <= i < N.
@@ -184,9 +184,9 @@ def dot(A, B, dtype):
 
     A_out = cuda.to_device(A.reshape(-1))
     B_out = cuda.to_device(B.reshape(-1))
-    d_out = cuda.to_device(np.zeros(1, dtype=dtype))
+    d_out = cuda.to_device(np.zeros(1))
     
-    bpg = calculate_bpg(A.shape, TPB)
+    bpg = calculate_bpg(A.shape, TPB) #! STA SE OVDJE DESAVA?
     if dtype == np.float32: dot_kernel32[bpg, TPB](A_out, B_out, d_out)
     elif dtype == np.float64: dot_kernel64[bpg, TPB](A_out, B_out, d_out)
     else: return TypeError("Unknown data type. Please retry with either np.float32 or np.float64")
@@ -196,7 +196,7 @@ def dot(A, B, dtype):
 def fused_arange_scaled(N, scale):
     """Fused function which mimics `np.arange(N) * scale` on the GPU."""
     
-    d_out = cuda.device_array(N, dtype=np.float32)
+    d_out = cuda.device_array(N)
     bpg = calculate_bpg(N, TPB)
     fused_arange_scaled_kernel[bpg, TPB](N, scale, d_out)
     
@@ -205,7 +205,7 @@ def fused_arange_scaled(N, scale):
 def init_gaussian(X, Y, Z, A, x0, sigma_initial):
     """Defines the Gaussian initial condition u0. Assumes x0 = y0 = z0"""
     
-    u0 = cuda.device_array(X.shape, dtype=np.float32)
+    u0 = cuda.device_array(X.shape)
     bpg = calculate_bpg(X.shape, TPB_3D)
     init_gaussian_kernel[bpg, TPB_3D](X, Y, Z, u0, A, x0, sigma_initial)
 
@@ -219,7 +219,7 @@ def linspace(start, stop, num):
     alongside simplified functions for defining device-side data.
     """
 
-    d_out = cuda.device_array(num, dtype=np.float32)
+    d_out = cuda.device_array(num)
     bpg = calculate_bpg(num, TPB)
     linspace_kernel[bpg, TPB](start, stop, num, d_out)
     
@@ -227,27 +227,27 @@ def linspace(start, stop, num):
 
 def meshgrid_3d(x, y, z):
     output_shape = (x.size, y.size, z.size)
-    X_out = cuda.device_array(output_shape, dtype=np.float32)
-    Y_out = cuda.device_array(output_shape, dtype=np.float32)
-    Z_out = cuda.device_array(output_shape, dtype=np.float32)
+    X_out = cuda.device_array(output_shape)
+    Y_out = cuda.device_array(output_shape)
+    Z_out = cuda.device_array(output_shape)
 
     bpg = calculate_bpg(output_shape, TPB_3D)
     meshgrid_3d_kernel[bpg, TPB_3D](x, y, z, X_out, Y_out, Z_out)
 
     return X_out, Y_out, Z_out
 
-def spmv(A: dia_matrix, x, dtype):
+def spmv(A: dia_matrix, x):
     indptr = cuda.to_device(A.indptr)
     indices = cuda.to_device(A.indices)
     data = cuda.to_device(A.data)
     x_out = cuda.to_device(x)
-    d_out = cuda.device_array(A.shape[0], dtype=dtype)
+    d_out = cuda.device_array(A.shape[0])
     
     bpg = calculate_bpg(A.shape, TPB)
     spmv_csr[bpg, TPB](indptr, indices, data, x_out, d_out)
 
     return d_out.copy_to_host()
-
+#! STO JE OVO KOMENTIRANO
 # def init_sparse_laplacian_array(n: int, dx: float, tpb: tuple[int, ...]):
 #     @cuda.jit("void(float32[:]), void(float32[:]), void(float32[:])")
 #     def kernel(lower, middle, upper):
@@ -267,9 +267,9 @@ def spmv(A: dia_matrix, x, dtype):
 #             upper[i] = float32(2.0)
         
         
-#     lower  = cuda.device_array(n-1, dtype=np.float32)
-#     middle = cuda.device_array(n, dtype=np.float32)
-#     upper  = cuda.device_array(n-1, dtype=np.float32)
+#     lower  = cuda.device_array(n-1)
+#     middle = cuda.device_array(n)
+#     upper  = cuda.device_array(n-1)
 
 #     bpg = calculate_bpg()
 #     kernel[bpg, tpb](lower, middle, upper)

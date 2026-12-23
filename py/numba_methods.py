@@ -16,19 +16,8 @@ import math
 import nvtx
 import numba_utils as nu
 
-TYPE_ALIAS    = np.float32
-CG_TYPE_ALIAS = np.float64
-
-INTEGER_TYPE = {
-    np.float16: np.int16,
-    np.float32: np.int32,
-    np.float64: np.int64
-}[TYPE_ALIAS]
-
-SIZEOF_TYPE = {
-    np.float32: 4,
-    np.float64: 8
-}[TYPE_ALIAS]
+FLOAT_TYPE_ALIAS = np.float64
+INTEGER_TYPE_ALIAS = np.int64
 
 K_E    = 8.987551786214e9   # https://en.wikipedia.org/wiki/Coulomb%27s_law
 ALPHA  = 1.6563e-4          # Thermal diffusivity of pure silver (99.9%) (m^2/s)
@@ -157,29 +146,29 @@ def numba_conjugate_gradient(args, kernel_start_event):
     print(f"Problem tolerance        :    {args.tol:>10f}\n")
 
     def cg(A, b, rtol=1e-10, atol=0., maxiter=200):
-        b_squared = nu.dot(b, b, dtype=CG_TYPE_ALIAS)
+        b_squared = nu.dot(b, b)
         x = np.zeros_like(b)
 
-        r = b - (nu.spmv(A, x, dtype=CG_TYPE_ALIAS))
+        r = b - (nu.spmv(A, x))
         p = np.copy(r)
 
-        r_old = nu.dot(r, r, dtype=CG_TYPE_ALIAS)
+        r_old = nu.dot(r, r)
 
         for _ in range(maxiter):
             # |r| <= max(rtol * |b|, atol) === |r|^2 <= max(rtol^2 * |b|^2, atol)
             if r_old <= max(rtol**2 * b_squared, atol):
                 return x
 
-            Ap = nu.spmv(A, p, dtype=CG_TYPE_ALIAS)
-            alpha = r_old / nu.dot(p, Ap, dtype=CG_TYPE_ALIAS)
+            Ap = nu.spmv(A, p)
+            alpha = r_old / nu.dot(p, Ap)
 
-            x = nu.axpy(alpha, p, x, dtype=CG_TYPE_ALIAS)
-            r = nu.axpy(-alpha, Ap, r, dtype=CG_TYPE_ALIAS)
+            x = nu.axpy(alpha, p, x)
+            r = nu.axpy(-alpha, Ap, r)
 
-            r_new = nu.dot(r, r, dtype=CG_TYPE_ALIAS)
+            r_new = nu.dot(r, r)
 
             beta = r_new / r_old
-            p = nu.axpy(beta, p, r, dtype=CG_TYPE_ALIAS)
+            p = nu.axpy(beta, p, r)
 
             r_old = r_new
 
@@ -189,8 +178,8 @@ def numba_conjugate_gradient(args, kernel_start_event):
     # Laplacian representation with spacing h
     # -d^2u/dx^2 = -u[i-1] + 2u[i] - u[i+1], thus off-diagonals are -1 and diagonals are 2
     h = 1.0 / (args.N + 1)
-    main_diag = 2.0 * np.ones(args.N, dtype=CG_TYPE_ALIAS)
-    off_diag = -1.0 * np.ones(args.N - 1, dtype=CG_TYPE_ALIAS)
+    main_diag = 2.0 * np.ones(args.N)
+    off_diag = -1.0 * np.ones(args.N - 1)
     
     # A = -d^2/dx^2; Au = -d^2u/dx^2
     A = sparse_diags([off_diag, main_diag, off_diag], offsets=[-1, 0, 1], format="csr")
@@ -198,7 +187,7 @@ def numba_conjugate_gradient(args, kernel_start_event):
 
     # Grid skips the 0 boundary values
     # Au = sin(pi * x); b = sin(pi * x); Au = b
-    grid = np.linspace(0.0, 1.0, args.N + 2, dtype=CG_TYPE_ALIAS)[1:-1]
+    grid = np.linspace(0.0, 1.0, args.N + 2)[1:-1]
     b = np.sin(np.pi * grid)
 
     with nvtx.annotate("CG: Warm-Up Kernel"):
@@ -235,7 +224,7 @@ def numba_dcs(args, kernel_start_event):
     2. Calculate U = k_e * (Ei qi/ri)
     """
 
-    M0, M1 = np.uint64(0xD2511F53), np.uint64(0xCD9E8D57)
+    M0, M1 = np.uint64(0xD2511F53), np.uint64(0xCD9E8D57) #! CHANGE TO 64 BIT
     W0, W1 = np.uint32(0x9E3779B9), np.uint32(0xBB67AE85)
     MASK = np.uint32(0XFFFFFFFF)
 
@@ -304,8 +293,8 @@ def numba_dcs(args, kernel_start_event):
 
 
     with nvtx.annotate("Numba-DCS: Value Init"):
-        d_atoms = cuda.device_array((args.particle_count, 4), dtype=TYPE_ALIAS)
-        d_output = cuda.device_array(args.grid_size**3, dtype=TYPE_ALIAS)
+        d_atoms = cuda.device_array((args.particle_count, 4))
+        d_output = cuda.device_array(args.grid_size**3)
         
         blocks_fill = get_blocks(args.particle_count)
         fill_atoms[blocks_fill, TPB](d_atoms, args.particle_count, args.grid_size, np.uint32(42 & 0xFFFFFFFF), np.uint32(42 >> 32))
@@ -331,7 +320,7 @@ def numba_dcs(args, kernel_start_event):
 
     return elapsed, sum_total
 
-def numba_spectral(args, kernel_start_event):
+def numba_spectral(args, kernel_start_event): #* DONE
     """
     Solve the 3D heat equation using spectral evolution.
     Uses DCT-II for Neumann boundary conditions.
@@ -367,7 +356,7 @@ def numba_spectral(args, kernel_start_event):
 
     def kernel(u, k_squared, num_steps, bpg_3d):
         u_hat = dctn(u)
-        evolution_operator = cuda.device_array(k_squared.shape, dtype=TYPE_ALIAS)
+        evolution_operator = cuda.device_array(k_squared.shape)
         compute_evolution_operator[bpg_3d, TPB_3D](k_squared, evolution_operator, ALPHA, DT*num_steps)
 
         u_hat_flat = u_hat.ravel()
@@ -492,16 +481,16 @@ def numba_spmv(args, kernel_start_event):
         N = n**3
         blocks = get_blocks(N)
 
-        d_counts = cuda.device_array(N, dtype=INTEGER_TYPE)
+        d_counts = cuda.device_array(N, dtype=INTEGER_TYPE_ALIAS)
         count_nnz_kernel[blocks, TPB](n, d_counts)
         d_counts = cp.asarray(d_counts)
 
-        d_rowOffset = cp.zeros(N+1, dtype=INTEGER_TYPE)
-        cp.cumsum(d_counts, dtype=INTEGER_TYPE, out=d_rowOffset[1:])
+        d_rowOffset = cp.zeros(N+1, dtype=INTEGER_TYPE_ALIAS)
+        cp.cumsum(d_counts, dtype=INTEGER_TYPE_ALIAS, out=d_rowOffset[1:])
         nnz = int(d_rowOffset[-1])
 
-        d_colInd = cuda.device_array(nnz, dtype=INTEGER_TYPE)
-        d_values = cuda.device_array(nnz, dtype=TYPE_ALIAS)
+        d_colInd = cuda.device_array(nnz, dtype=INTEGER_TYPE_ALIAS)
+        d_values = cuda.device_array(nnz)
         fill_csr_kernel[blocks, TPB](n, d_rowOffset, d_colInd, d_values, coeff)
 
         return d_values, d_colInd, d_rowOffset
@@ -592,7 +581,7 @@ def numba_stencil(args, kernel_start_event):
         u, dx, num_steps = _init_heat_equation(args)
         N = u.shape[0] #? grid_size
         u_step = cuda.device_array(u.shape, dtype=u.dtype)
-        bpg = nu.calculate_bpg(u.shape, TPB_3D)
+        bpg = nu.calculate_bpg(u.shape, TPB_3D) #TODO: change with get_blocks
 
     with nvtx.annotate("Numba-Stencil: Warm-Up Kernel"):
         kernel[bpg, TPB_3D](u, u_step, N, dx, ALPHA, DT)
