@@ -1,3 +1,6 @@
+#ifndef PARSED_ARGS_H_
+#define PARSED_ARGS_H_
+
 #pragma once
 
 #include <string>
@@ -15,3 +18,5 @@ struct ParsedArgs {
     uint32_t grid_size;
     uint32_t iterations = 200;
 };
+
+#endif

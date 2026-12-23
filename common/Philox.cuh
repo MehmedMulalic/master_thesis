@@ -1,6 +1,8 @@
 #ifndef PHILOX_CUH_H_
 #define PHILOX_CUH_H_
 
+#pragma once
+
 #if defined(__CUDACC__) || defined(__CUDACC_RTC__)
   #define PHILOX_FN __host__ __device__ inline
 #else
@@ -17,8 +19,6 @@
 #ifdef __CUDA_ARCH__
   #include <cuda_runtime.h>
 #endif
-
-#pragma once
 
 struct u4_32     { uint32_t x, y, z, w; };
 struct u4_64     { uint64_t x, y, z, w; };

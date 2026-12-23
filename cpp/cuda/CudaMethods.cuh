@@ -1,5 +1,5 @@
-#ifndef HELPER_CUDA_H_
-#define HELPER_CUDA_H_
+#ifndef CUDA_METHOD_CUH_H_
+#define CUDA_METHOD_CUH_H_
 
 #pragma once
 
