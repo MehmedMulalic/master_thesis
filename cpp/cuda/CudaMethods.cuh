@@ -14,9 +14,9 @@
 #define TPB 256
 #define TPB_3D dim3(4, 8, 8)
 
-#define K_E   8.987551786214e9f    // https://en.wikipedia.org/wiki/Coulomb%27s_law
-#define ALPHA 1.6563e-4f           // Thermal diffusivity of pure silver (99.9%) (m^2/s)
-#define DT    0.0003f              // Time step (s)
+#define K_E   8.987551786214e9    // https://en.wikipedia.org/wiki/Coulomb%27s_law
+#define ALPHA 1.6563e-4           // Thermal diffusivity of pure silver (99.9%) (m^2/s)
+#define DT    0.0003              // Time step (s)
 
 // Checks whether the last queued kernel returned any errors
 #define CHECK_CUDA_KERNEL()                                                    \
@@ -69,7 +69,7 @@
 #endif
 
 
-__global__ void init_u0(float* u0, float Lx, int nx, float A, float x0, float sigma_initial) {
+__global__ void init_u0(double *u0, double Lx, int nx, double A, double x0, double sigma_initial) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     int N = nx*nx*nx;
 
@@ -79,15 +79,16 @@ __global__ void init_u0(float* u0, float Lx, int nx, float A, float x0, float si
     int j = (idx / nx) % nx;
     int i = idx / (nx*nx);
     
-    float delta = Lx / (nx-1);
-    float dx = i*delta - x0;
-    float dy = j*delta - x0;
-    float dz = k*delta - x0;
+    double delta = Lx / (nx-1);
+    double dx = i*delta - x0;
+    double dy = j*delta - x0;
+    double dz = k*delta - x0;
     
-    u0[idx] = A * expf(
+    u0[idx] = A * exp(
         -(dx*dx + dy*dy + dz*dz) /
-        (2.0f * sigma_initial * sigma_initial)
+        (2.0 * sigma_initial * sigma_initial)
     );
+}
 }
 
 template <typename T>
@@ -129,8 +130,8 @@ __global__ void stencil_kernel(const T* __restrict__ u, T* __restrict__ u_step,
  * y(n) represents the extended input signal x(n)
 */
 // Complex DFT X[k] and real DCT C[k]
-__global__ void dct_phase_correction(const cufftComplex* __restrict__ V,
-                                     cufftReal* __restrict__ C,
+__global__ void dct_phase_correction(const cufftDoubleComplex* __restrict__ V,
+                                     cufftDoubleReal* __restrict__ C,
                                      int N, int elementCount) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     if (idx >= elementCount) return;
@@ -150,28 +151,28 @@ __global__ void dct_phase_correction(const cufftComplex* __restrict__ V,
         use_conj = true;
     }
 
-    cufftComplex v = V[v_idx];
+    cufftDoubleComplex v = V[v_idx];
     if (use_conj) v.y = -v.y; // From (27)
 
     // From (19a)
     // W^{k}_{4N} = e^-jθ, where
     // θ = kπ/2N
     float s, c;
-    sincospif(k / (2.0f*N), &s, &c);
+    sincospi(k / (2.0*N), &s, &c);
 
-    C[idx] = 2.0f * (v.x * c + v.y * s); // C[k] = 2 * real part
+    C[idx] = 2.0 * (v.x * c + v.y * s); // C[k] = 2 * real part
 }
 
-__global__ void evolution_kernel(cufftReal* __restrict__ d_C, float coeff, int n, int elementCount) {
+__global__ void evolution_kernel(cufftDoubleReal* __restrict__ d_C, double coeff, int n, int elementCount) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     if (idx >= elementCount) return;
 
     int kx = idx % n;
-    d_C[idx] *= expf(coeff * (cospif((float)kx / n) - 1.0f));
+    d_C[idx] *= exp(coeff * (cospi((double)kx / n) - 1.0));
 }
 
-__global__ void idct_calc_vk(const cufftReal* __restrict__ C,
-                             cufftComplex* __restrict__ V,
+__global__ void idct_calc_vk(const cufftDoubleReal* __restrict__ C,
+                             cufftDoubleComplex* __restrict__ V,
                              int N, int batch_size) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
 
@@ -184,24 +185,24 @@ __global__ void idct_calc_vk(const cufftReal* __restrict__ C,
     int base = batch_idx * N;
 
     // (C[k] - jC[N-k]) => (a - jb)
-    float a = C[base + k]; // C[k]
-    float b = (k == 0) ? 0.0f : C[base + (N - k)]; // C[N-k]
+    double a = C[base + k]; // C[k]
+    double b = (k == 0) ? 0.0 : C[base + (N - k)]; // C[N-k]
     
     // from (27)
     // W^{-k}_{4N} = e^jθ
     // θ = kπ/2N
-    float s, c;
-    sincospif(k / (2.0f*N), &s, &c);
+    double s, c;
+    sincospi(k / (2.0*N), &s, &c);
 
     // from (28)
     // V[k] = 1/2 e^jθ(a - jb) => 1/2(ac + bs + j(as - bc))
-    float real = 0.5f * (a*c + b*s);
-    float imag = 0.5f * (a*s - b*c);
-    V[idx] = make_cuFloatComplex(real, imag);
+    double real = 0.5 * (a*c + b*s);
+    double imag = 0.5 * (a*s - b*c);
+    V[idx] = make_cuDoubleComplex(real, imag);
 }
 
-__global__ void reordering_kernel(const cufftReal* __restrict__ x,
-                                 cufftReal* __restrict__ v,
+__global__ void reordering_kernel(const cufftDoubleReal* __restrict__ x,
+                                 cufftDoubleReal* __restrict__ v,
                                  int N, int stride, int elementCount) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x; // idx = x*YZ + y*Z + z;
     if (idx >= elementCount) return;
@@ -215,7 +216,7 @@ __global__ void reordering_kernel(const cufftReal* __restrict__ x,
     v[idx] = x[base + src*stride];
 }
 
-__global__ void scaling_kernel(float* data, int element_count, float scale) {
+__global__ void scaling_kernel(double *data, int element_count, double scale) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     const int stride = blockDim.x * gridDim.x;
     for (auto i = idx; i < element_count; i += stride) {
@@ -223,8 +224,8 @@ __global__ void scaling_kernel(float* data, int element_count, float scale) {
     }
 }
 
-__global__ void unreordering_kernel(const cufftReal* __restrict__ v,
-                                    cufftReal* __restrict__ x,
+__global__ void unreordering_kernel(const cufftDoubleReal* __restrict__ v,
+                                    cufftDoubleReal* __restrict__ x,
                                     int N, int stride, int elementCount) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     if (idx >= elementCount) return;
@@ -262,7 +263,7 @@ __global__ void count_nnz_kernel(int n, int* d_count) {
     }
 }
 
-__global__ void fill_csr_kernel(int n, float coeff, const int* d_rowOffsets, int* d_colInd, float* d_values) {
+__global__ void fill_csr_kernel(int n, double coeff, const int* d_rowOffsets, int* d_colInd, double *d_values) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     int N = n*n*n;
     if (idx < N) {
@@ -277,18 +278,18 @@ __global__ void fill_csr_kernel(int n, float coeff, const int* d_rowOffsets, int
             d_values[pos] = weight * coeff; \
             pos++;
 
-        if (i > 0) { float w = (i == n-1) ? 2.0f : 1.0f; WRITE_NEIGHBOR(i-1, j, k, w); }
-        if (j > 0) { float w = (j == n-1) ? 2.0f : 1.0f; WRITE_NEIGHBOR(i, j-1, k, w); }
-        if (k > 0) { float w = (k == n-1) ? 2.0f : 1.0f; WRITE_NEIGHBOR(i, j, k-1, w); }
+        if (i > 0) { double w = (i == n-1) ? 2.0 : 1.0; WRITE_NEIGHBOR(i-1, j, k, w); }
+        if (j > 0) { double w = (j == n-1) ? 2.0 : 1.0; WRITE_NEIGHBOR(i, j-1, k, w); }
+        if (k > 0) { double w = (k == n-1) ? 2.0 : 1.0; WRITE_NEIGHBOR(i, j, k-1, w); }
         
         // M = I + alpha*dt*L = 1 - 6*coeff.
         d_colInd[pos] = idx; 
-        d_values[pos] = 1.0f - 6.0f * coeff;
+        d_values[pos] = 1.0 - 6.0 * coeff;
         pos++;
         
-        if (k < n-1) { float w = (k == 0) ? 2.0f : 1.0f; WRITE_NEIGHBOR(i, j, k+1, w); }
-        if (j < n-1) { float w = (j == 0) ? 2.0f : 1.0f; WRITE_NEIGHBOR(i, j+1, k, w); }
-        if (i < n-1) { float w = (i == 0) ? 2.0f : 1.0f; WRITE_NEIGHBOR(i+1, j, k, w); }
+        if (k < n-1) { double w = (k == 0) ? 2.0 : 1.0; WRITE_NEIGHBOR(i, j, k+1, w); }
+        if (j < n-1) { double w = (j == 0) ? 2.0 : 1.0; WRITE_NEIGHBOR(i, j+1, k, w); }
+        if (i < n-1) { double w = (i == 0) ? 2.0 : 1.0; WRITE_NEIGHBOR(i+1, j, k, w); }
         
         #undef WRITE_NEIGHBOR
     }
@@ -298,32 +299,32 @@ __global__ void fill_csr_kernel(int n, float coeff, const int* d_rowOffsets, int
  * DCS METHOD *
 */
 
-__global__ void dcs_kernel(float* atoms, float* result, uint32_t particle_count, uint32_t grid_size) {
+__global__ void dcs_kernel(double *atoms, double *result, uint32_t particle_count, uint32_t grid_size) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     int total = grid_size * grid_size * grid_size;
     int stride = blockDim.x * gridDim.x;
 
     for (int i = idx; i < total; i += stride) {
-        float gx = (float)(i % grid_size);
-        float gy = (float)((i / grid_size) % grid_size);
-        float gz = (float)(i / (grid_size*grid_size));
+        double gx = (double)(i % grid_size);
+        double gy = (double)((i / grid_size) % grid_size);
+        double gz = (double)(i / (grid_size*grid_size));
 
-        float potential = 0.0f;
+        double potential = 0.0;
 
         for (int p = 0; p < particle_count; ++p) {
-            float dx = gx - atoms[4*p + 0];
-            float dy = gy - atoms[4*p + 1];
-            float dz = gz - atoms[4*p + 2];
+            double dx = gx - atoms[4*p + 0];
+            double dy = gy - atoms[4*p + 1];
+            double dz = gz - atoms[4*p + 2];
     
-            float r2 = dx*dx + dy*dy + dz*dz;
-            if (r2 > 0.0f) potential += atoms[4*p + 3] * rsqrtf(r2);
+            double r2 = dx*dx + dy*dy + dz*dz;
+            if (r2 > 0.0) potential += atoms[4*p + 3] * rsqrt(r2);
         }
 
         result[i] = K_E * potential;
     }
 }
 
-__global__ void fill_atoms(float* atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint32_t k1) {
+__global__ void fill_atoms(double *atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint32_t k1) {
     const uint32_t idx = threadIdx.x + blockIdx.x * blockDim.x;
     if (idx >= n) return;
 
@@ -338,14 +339,14 @@ __global__ void fill_atoms(float* atoms, uint32_t n, uint32_t grid_size, uint32_
  * CG METHOD *
 */
 
-__global__ void dot_kernel(const float* x, const float* y, float* out, int n) {
-    __shared__ float sh[TPB];
+__global__ void dot_kernel(const double *x, const double *y, double *out, int n) {
+    __shared__ double sh[TPB];
     int tid    = threadIdx.x;
     int idx    = threadIdx.x + blockIdx.x * blockDim.x;
     int stride = gridDim.x * blockDim.x;
 
     // Element wise multiplication
-    float acc = 0.0f;
+    double acc = 0.0;
     for (; idx < n; idx += stride) acc += x[idx] * y[idx];
     sh[tid] = acc;
     __syncthreads();
@@ -359,16 +360,4 @@ __global__ void dot_kernel(const float* x, const float* y, float* out, int n) {
 
     if (tid == 0)
         out[blockIdx.x] = sh[0];
-}
-
-
-bool allclose(const std::vector<float>& a, const std::vector<float>& b, 
-              float rtol = 1e-05, float atol = 1e-08) {
-    if (a.size() != b.size()) return false;
-
-    return std::equal(a.begin(), a.end(), b.begin(),
-        [rtol, atol](float x, float y) {
-            return std::abs(x - y) <= atol + rtol * std::abs(y);
-        }
-    );
 }

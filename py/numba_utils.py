@@ -34,32 +34,6 @@ def compute_k_squared_kernel(KX, KY, KZ, dx, out):
         )
 
 @cuda.jit
-def dot_kernel32(x, y, out):
-    sh     = cuda.shared.array(TPB, float64)
-    tid    = cuda.threadIdx.x
-    i      = cuda.grid(1) # type: ignore
-    stride = cuda.gridsize(1)
-
-    # Element wise multiplication
-    acc = 0.0
-    while i < x.size:
-        acc += x[i] * y[i]
-        i += stride
-    sh[tid] = acc
-    cuda.syncthreads()
-
-    # Sum reduction (tree-based approach)
-    s = cuda.blockDim.x // 2
-    while s > 0:
-        if tid < s:
-            sh[tid] += sh[tid + s]
-        cuda.syncthreads()
-        s //= 2
-
-    if tid == 0:
-        cuda.atomic.add(out, 0, sh[0])
-
-@cuda.jit
 def dot_kernel64(x, y, out):
     sh     = cuda.shared.array(TPB, float64)
     tid    = cuda.threadIdx.x
@@ -186,10 +160,8 @@ def dot(A, B):
     B_out = cuda.to_device(B.reshape(-1))
     d_out = cuda.to_device(np.zeros(1))
     
-    bpg = calculate_bpg(A.shape, TPB) #! STA SE OVDJE DESAVA?
-    if dtype == np.float32: dot_kernel32[bpg, TPB](A_out, B_out, d_out)
-    elif dtype == np.float64: dot_kernel64[bpg, TPB](A_out, B_out, d_out)
-    else: return TypeError("Unknown data type. Please retry with either np.float32 or np.float64")
+    bpg = calculate_bpg(A.shape, TPB)
+    dot_kernel64[bpg, TPB](A_out, B_out, d_out)
 
     return d_out.copy_to_host()[0]
 

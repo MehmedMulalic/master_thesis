@@ -7,8 +7,8 @@
 
 struct HeatParams {
     int num_steps;
-    float dx;
-    float* d_u0;
+    double dx;
+    double* d_u0;
 };
 
 double cuda_monte_carlo(const ParsedArgs &args);
