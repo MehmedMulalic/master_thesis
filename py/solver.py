@@ -8,9 +8,7 @@ import sys
 import traceback
 import time
 
-#!ISSUE: validation obfuscates results; samples are procuring during validation.
-#! This means that there are empty values at the end of the stopwatch.
-LOG_FILE = Path(__file__).resolve().parent / "solver.log"
+LOG_FILE = Path(__file__).resolve().parent / "PySolver.log"
 MONITOR_INTERVAL = 0.01
 
 FRAMEWORKS = {
