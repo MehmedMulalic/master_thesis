@@ -1,18 +1,26 @@
-#include <iostream>
-#include <stdexcept>
-#include <numeric>
+#include <atomic>
+#include <chrono>
+#include <condition_variable> 
+#include <exception>
 #include <functional>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <numeric>
+#include <queue>
+#include <stdexcept>
+#include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
-#include <queue>
-#include <mutex>
-#include <condition_variable> 
-#include <atomic>
-#include <thread>
-#include <chrono>
-#include <string>
-#include <CLI11.hpp>
+#include <vector>
+
 #include <nvml.h>
+#include <CLI/CLI.hpp>
+#include <spdlog/spdlog.h>
+#include <spdlog/sinks/stdout_sinks.h>
+#include <spdlog/sinks/basic_file_sink.h>
+
 #include "sycl/SyclMethods.hpp"
 #include "cuda/CudaMethods.hpp"
 #include "ParsedArgs.hpp"
@@ -29,6 +37,18 @@ static const std::unordered_map<std::string, std::string> num_method_map = {
     {"spmv"      , "Sparse Matrix-Vector Multiplication"},
     {"stencil"   , "Stencil"}
 };
+
+inline void init_logging(const std::string& log_file) {
+    auto console_sink = std::make_shared<spdlog::sinks::stdout_sink_mt>();
+    auto file_sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(log_file, false);
+    std::vector<spdlog::sink_ptr> sinks{console_sink, file_sink};
+
+    auto logger = std::make_shared<spdlog::logger>("root", sinks.begin(), sinks.end());
+    logger->set_level(spdlog::level::info);
+    logger->set_pattern("%Y-%m-%d %H:%M:%S - %v");
+    
+    spdlog::set_default_logger(logger);
+}
 
 ParsedArgs parse_args(int argc, char** argv) {
     CLI::App parser{""};
@@ -268,7 +288,12 @@ private:
 
 int main(int argc, char** argv) {
     ParsedArgs args = parse_args(argc, argv);
-    std::cout << "Workload:       " << num_method_map.at(args.workload) << "\n\n";
+    init_logging("CppSolver.log");
+    
+    spdlog::info("");
+    spdlog::info("{:#40}", "");
+    spdlog::info("Framework       : {}", args.framework);
+    spdlog::info("Workload        : {}\n", num_method_map.at(args.workload));
 
     GpuMonitor monitor;
     monitor.start();
