@@ -58,12 +58,6 @@ def parse_args():
             "Spectral, Sparse Matrix Vector, Stencil.",
     )
 
-    parser.add_argument(
-        "--validate",
-        action="store_true",
-        help="Run a CPU reference calculation and compare the result. BROKEN",
-    )
-
     ### Workload specific arguments
 
     # Conjugate Gradient
@@ -221,26 +215,6 @@ def workload(queue, args, kernel_start_event):
     try:
         runtime, result = implementation(args, kernel_start_event)
 
-        if args.validate:
-            from numpy_methods import (
-                numpy_theoretical_mc, numpy_cg, numpy_dcs,
-                numpy_spectral, numpy_spmv, numpy_stencil
-            )
-
-            numpy_workload_map = {
-                "mc": numpy_theoretical_mc,
-                "cg": numpy_cg,
-                "spectral": numpy_spectral
-            }
-
-            expected = numpy_workload_map[args.workload](args)
-
-            queue.put({
-                "type": "validate",
-                "cpu_result": expected,
-                "gpu_result": result,
-            })
-
         queue.put({
             "type": "workload",
             "runtime_ms": runtime,
@@ -279,16 +253,6 @@ def _print_gpu(message):
         end="",
         flush=True
     )
-
-def _print_validate(message): #! ovo treba staviti u logging
-    cpu_result = message['cpu_result']
-    gpu_result = message['gpu_result']
-    difference = abs(cpu_result - gpu_result)
-    
-    print("\n\nResult Validity:")
-    print(f" - CPU result  :  {cpu_result:2.3f}")
-    print(f" - GPU result  :  {gpu_result:2.3f}")
-    print(f" - Difference  :  {difference:2.3f}")
 
 
 if __name__ == "__main__":
@@ -332,9 +296,6 @@ if __name__ == "__main__":
                 logging.info(f"GPU name        : {message['name']}")
                 logging.info(f"Driver version  : {message['driver']}")
             
-            elif message["type"] == "validate":
-                _print_validate(message)
-
             elif message["type"] == "gpu":
                 _print_gpu(message)
 
