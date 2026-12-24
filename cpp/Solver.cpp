@@ -309,8 +309,20 @@ int main(int argc, char** argv) {
         throw std::runtime_error("Unknown framework");
     }
 
-    double result = workload(args);
-    printf("Result: %f\n", result);
+    try {
+        double result = workload(args);
+        printf("Result: %f\n", result);
+    }
+    catch (const std::exception& e) {
+        std::cerr << "Workload execution failed: " << e.what() << std::endl;
+        monitor.stop();
+        return 1;
+    }
+    catch (...) {
+        std::cerr << "Unknown error occurred during workload execution." << std::endl;
+        monitor.stop();
+        return 1;
+    }
 
     monitor.stop();
     Summary s = monitor.summary();
