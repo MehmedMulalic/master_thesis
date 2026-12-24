@@ -50,6 +50,13 @@ inline void init_logging(const std::string& log_file) {
     spdlog::set_default_logger(logger);
 }
 
+inline WorkloadFn get_workload(ParsedArgs args, std::unordered_map<std::string, WorkloadFn> workload_map) {
+    auto it = workload_map.find(args.workload);
+    if (it == workload_map.end()) throw std::runtime_error("Unknown workload");
+
+    return it->second;
+}
+
 ParsedArgs parse_args(int argc, char** argv) {
     CLI::App parser{""};
     ParsedArgs args;
@@ -309,11 +316,7 @@ int main(int argc, char** argv) {
             {"spmv"      , cuda_spmv},
             {"stencil"   , cuda_stencil},
         };
-
-        auto it = workload_map.find(args.workload);
-        if (it == workload_map.end()) throw std::runtime_error("Unknown workload");
-
-        workload = it->second;
+        workload = get_workload(args, workload_map);
     }
     else if (args.framework == "sycl") {
         const std::unordered_map<std::string, WorkloadFn> workload_map = {
@@ -324,11 +327,7 @@ int main(int argc, char** argv) {
             {"spmv"      , sycl_spmv},
             {"stencil"   , sycl_stencil},
         };
-
-        auto it = workload_map.find(args.workload);
-        if (it == workload_map.end()) throw std::runtime_error("Unknown workload");
-
-        workload = it->second;
+        workload = get_workload(args, workload_map);
     }
     else {
         throw std::runtime_error("Unknown framework");
