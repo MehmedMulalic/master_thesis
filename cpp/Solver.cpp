@@ -266,28 +266,6 @@ private:
     Summary summary_{};
 };
 
-//? Pregledaj
-bool verify_indexing(size_t X, size_t Y, size_t Z, 
-                                std::function<size_t(size_t,size_t,size_t)> index_fn,
-                                size_t max_valid_index) {
-    std::unordered_set<size_t> seen;
-    for (size_t x = 0; x < X; ++x)
-        for (size_t y = 0; y < Y; ++y)
-            for (size_t z = 0; z < Z; ++z) {
-                size_t idx = index_fn(x, y, z);
-
-                if (idx >= max_valid_index) {
-                    printf("OUT OF BOUNDS: (%zu, %zu, %zu) -> %zu\n", x, y, z, idx);
-                    return false;
-                }
-                if (!seen.insert(idx).second) {
-                    printf("COLLISION AT (%zu, %zu, %zu) -> %zu\n", x, y, z, idx);
-                    return false;
-                }
-            }
-    return seen.size() == X * Y * Z;
-}
-
 int main(int argc, char** argv) {
     ParsedArgs args = parse_args(argc, argv);
     std::cout << "Workload:       " << num_method_map.at(args.workload) << "\n\n";
