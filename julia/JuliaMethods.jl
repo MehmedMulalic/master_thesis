@@ -72,15 +72,16 @@ Returns the initial condition u0 stored on the device, spacing Δx, and the numb
 @inline function init_heat_equation(args, stability=true)
     A = 100.0                             # Peak temperature (°C)
     sigma_initial = 0.2                   # Initial width (m)
-    alpha = 1.6563e-4                       # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 
     x0 = y0 = z0 = 0.5                    # Center
     Lx = Ly = Lz = 1.0                    # Domain limit (metres)
     nx = ny = nz = args["grid-size"]
 
-    dx = Lx / (nx - 1)                      # x spacing
-    t = round(Int32, 60 * args["t_final"])  # Final time step (s)
-    num_steps = round(Int32, t / DT)
+    dx = Lx / (nx - 1)                    # x spacing
+    t = round(60 * args["t_final"])       # Final time step (s)
+    num_steps = round(t / DT)
+
+    printf("Simulation duration : %d seconds\n", num_steps)
 
     # Stability
     r = alpha * DT / (dx^2)
