@@ -219,31 +219,3 @@ def spmv(A: dia_matrix, x):
     spmv_csr[bpg, TPB](indptr, indices, data, x_out, d_out)
 
     return d_out.copy_to_host()
-#! STO JE OVO KOMENTIRANO
-# def init_sparse_laplacian_array(n: int, dx: float, tpb: tuple[int, ...]):
-#     @cuda.jit("void(float32[:]), void(float32[:]), void(float32[:])")
-#     def kernel(lower, middle, upper):
-#         i = cuda.grid(1) # type: ignore
-
-#         if i < middle.size:
-#             middle[i] = float32(-2.0)
-
-#         if i < lower.size:
-#             lower[i]  = float32(1.0)
-#             upper[i]  = float32(1.0)
-
-#         if i == lower.size-1:
-#             lower[i] = float32(2.0)
-
-#         if i == 0:
-#             upper[i] = float32(2.0)
-        
-        
-#     lower  = cuda.device_array(n-1)
-#     middle = cuda.device_array(n)
-#     upper  = cuda.device_array(n-1)
-
-#     bpg = calculate_bpg()
-#     kernel[bpg, tpb](lower, middle, upper)
-        
-#     return 0
