@@ -1,5 +1,4 @@
 #include <iostream>
-#include <random>
 #include <vector>
 #include <chrono>
 #include <cmath>
@@ -7,25 +6,10 @@
 #include <sycl/sycl.hpp>
 #include "SyclMethods.hpp"
 
-// Source:
-// https://rosettacode.org/wiki/Pseudo-random_numbers/Splitmix64
-inline std::uint64_t splitmix64(std::uint64_t x) {
-    x += 0x9E3779B97F4A7C15ULL;
-    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
-    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
-    return x ^ (x >> 31);
-}
-
-// Source:
-// https://github.com/numpy/numpy/blob/main/numpy/random/src/distributions/distributions.c#L19-L21
-inline float next_float(std::uint64_t x) {
-    return static_cast<float>(x >> 40) * (1.0f / 16777216.0f);
-}
-
-void spmv(sycl::queue& q, std::size_t N, const CSR& A, const float* x, float* y) {
+void spmv(sycl::queue& q, std::size_t N, const CSR& A, const double* x, double* y) {
     q.parallel_for(sycl::range<1>(N), [=](sycl::id<1> id) {
         int i = id[0];
-        float sum = 0.0f;
+        double sum = 0.0;
         for (int k = A.row_ptr[i]; k < A.row_ptr[i+1]; ++k)
             sum += A.val[k] * x[A.col[k]];
         
@@ -33,12 +17,12 @@ void spmv(sycl::queue& q, std::size_t N, const CSR& A, const float* x, float* y)
     });
 }
 
-float dot(sycl::queue& q, std::size_t N, const float* A, const float* B) {
-    float* device_output = sycl::malloc_device<float>(1, q);
+double dot(sycl::queue& q, std::size_t N, const double* A, const double* B) {
+    double* device_output = sycl::malloc_device<double>(1, q);
 
     q.submit([&](sycl::handler& h) {
         auto reduction = sycl::reduction(
-            device_output, sycl::plus<float>(),
+            device_output, sycl::plus<double>(),
             sycl::property::reduction::initialize_to_identity{}
         );
 
@@ -50,14 +34,14 @@ float dot(sycl::queue& q, std::size_t N, const float* A, const float* B) {
         );
     });
 
-    float output;
-    q.memcpy(&output, device_output, sizeof(float)).wait();
+    double output;
+    q.memcpy(&output, device_output, sizeof(double)).wait();
 
     sycl::free(device_output, q);
     return output;
 }
 
-void axpy(sycl::queue& q, std::size_t N, float alpha, const float* X, float* y) {
+void axpy(sycl::queue& q, std::size_t N, double alpha, const double* X, double* y) {
     q.parallel_for(sycl::range<1>(N), [=](sycl::id<1> id) {
         y[id] += alpha * X[id];
     });
@@ -185,7 +169,7 @@ double sycl_monte_carlo(const ParsedArgs& args) {
     return 0;
 }
 
-float cg_kernel() {
+double cg_kernel() {
     return 0;
 }
 
@@ -356,8 +340,8 @@ double sycl_spectral(const ParsedArgs& args) {
     return 0;
 }
 
-float spmv_kernel(sycl::queue& q, std::size_t N, double* kernel_ms) {
-    // float* sum = sycl::malloc_device<float>(1, q);
+double spmv_kernel(sycl::queue& q, std::size_t N, double* kernel_ms) {
+    // double* sum = sycl::malloc_device<double>(1, q);
     
     // sycl::event ev1 = q.submit([&](sycl::handler& h) {
     //     auto reduction = sycl::reduction(
