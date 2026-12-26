@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(thesis LANGUAGES CXX CUDA)
 
+set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -20,7 +21,7 @@ find_package(CUDAToolkit REQUIRED)
 find_package(AdaptiveCpp REQUIRED)
 
 add_executable(thesis cpp/Solver.cpp cpp/sycl/SyclMethods.cpp cpp/cuda/CudaMethods.cu)
-add_sycl_to_target(TARGET thesis SOURCES Solver.cpp SyclMethods.cpp)
+add_sycl_to_target(TARGET thesis SOURCES cpp/Solver.cpp cpp/sycl/SyclMethods.cpp)
 
 target_include_directories(thesis PRIVATE
     "${CMAKE_SOURCE_DIR}/common"

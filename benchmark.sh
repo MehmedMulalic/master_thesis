@@ -10,11 +10,11 @@ source py/venv/bin/activate
 
 GRID_SIZES=(16 32 64 128 256 512 1024)
 FRAMEWORKS=(
-    "cpp/build/benchmark --framework cuda"
-    "cpp/build/benchmark --framework sycl"
+    "cpp/build/thesis --framework cuda"
+    "cpp/build/thesis --framework sycl"
     "python py/solver.py --framework cupy"
     "python py/solver.py --framework numba"
-    "julia --project="julia" solver.jl"
+    "julia --project=julia julia/solver.jl"
 )
 HEAT_EQUATION_METHODS=("stencil" "spmv" "spectral")
 
