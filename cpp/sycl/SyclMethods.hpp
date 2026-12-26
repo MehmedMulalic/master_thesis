@@ -8,14 +8,14 @@
 #include "ParsedArgs.hpp"
 #include "Philox.cuh"
 
-#define K_E   8.987551786214e9f    // https://en.wikipedia.org/wiki/Coulomb%27s_law
-#define ALPHA 1.6563e-4f           // Thermal diffusivity of pure silver (99.9%) (m^2/s)
-#define DT    0.0003f              // Time step (s)
+#define K_E   8.987551786214e9    // https://en.wikipedia.org/wiki/Coulomb%27s_law
+#define ALPHA 1.6563e-4           // Thermal diffusivity of pure silver (99.9%) (m^2/s)
+#define DT    0.0003              // Time step (s)
 
 struct CSR {
     int n;
     int *row_ptr, *col;
-    float *val;
+    double *val;
 };
 
 struct Timing {

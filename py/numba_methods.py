@@ -6,7 +6,7 @@ import warnings
 from numba.core.errors import NumbaPerformanceWarning
 warnings.simplefilter("ignore", category=NumbaPerformanceWarning)
 
-from numba import cuda, float32
+from numba import cuda
 from numba.cuda.cudadrv.devicearray import DeviceNDArray
 from exceptions import StabilityException, ConvergenceException
 from numba_config import *
@@ -66,7 +66,7 @@ def fill_atoms(atoms, n, grid_size, seed):
 def get_blocks(N):
     return (N + TPB - 1) // TPB
 
-def _init_heat_equation(args, stability=True) -> tuple[DeviceNDArray, float, int]:
+def init_heat_equation(args, stability=True) -> tuple[DeviceNDArray, float, int]:
     """
     Defines inital values for numerical methods which solve the heat equation.
     Assumes x0 = y0 = z0.
@@ -274,11 +274,11 @@ def numba_dcs(args, kernel_start_event):
         total = grid_size**3
         if idx >= total: return
 
-        gx = np.float32(idx % grid_size)
-        gy = np.float32((idx // grid_size) % grid_size)
-        gz = np.float32(idx // (grid_size * grid_size))
+        gx = idx % grid_size
+        gy = (idx // grid_size) % grid_size
+        gz = idx // (grid_size * grid_size)
 
-        potential = np.float32(0.0)
+        potential = 0.0
 
         for i in range(particle_count):
             dx = gx - d_atoms[i, 0]
@@ -290,7 +290,7 @@ def numba_dcs(args, kernel_start_event):
                 r = math.sqrt(r2)
                 potential += d_atoms[i, 3] / r
 
-        result[idx] = np.float32(k_e) * potential
+        result[idx] = k_e * potential
 
 
     with nvtx.annotate("Numba-DCS: Value Init"):
@@ -298,7 +298,7 @@ def numba_dcs(args, kernel_start_event):
         d_output = cuda.device_array(args.grid_size**3)
         
         blocks_fill = get_blocks(args.particle_count)
-        fill_atoms[blocks_fill, TPB](d_atoms, args.particle_count, args.grid_size, np.uint32(42 & 0xFFFFFFFF), np.uint32(42 >> 32))
+        fill_atoms[blocks_fill, TPB](d_atoms, args.particle_count, args.grid_size, np.uint64(args.seed))
 
     with nvtx.annotate("Numba-DCS: Warm-Up Kernel"):
         blocks_kernel = get_blocks(args.grid_size**3)
@@ -347,7 +347,7 @@ def numba_spectral(args, kernel_start_event): #* DONE
             j < k_squared.shape[1] and
             k < k_squared.shape[2]):
 
-            evolution_operator[i, j, k] = math.exp(float32(alpha) * k_squared[i, j, k] * float32(t))
+            evolution_operator[i, j, k] = math.exp(alpha * k_squared[i, j, k] * t)
 
     @cuda.jit
     def evolve_kernel(u_hat, evolution_operator):
@@ -370,7 +370,7 @@ def numba_spectral(args, kernel_start_event): #* DONE
 
 
     with nvtx.annotate("Numba-Spectral: Value Init"):
-        u0, dx, num_steps = _init_heat_equation(args, stability=False)
+        u0, dx, num_steps = init_heat_equation(args, stability=False)
         u0 = cp.asarray(u0)
         N = args.grid_size
 
@@ -449,32 +449,32 @@ def numba_spmv(args, kernel_start_event):
 
             if i > 0:
                 d_colInd[pos] = idx - (n*n) # (ni-1)n^2 + njn + nk = idx - n^2
-                d_values[pos] = (np.float32(2.0) if i == n-1 else np.float32(1.0)) * coeff
+                d_values[pos] = (2.0 if i == n-1 else 1.0) * coeff
                 pos += 1
             if j > 0:
                 d_colInd[pos] = idx - n
-                d_values[pos] = (np.float32(2.0) if j == n-1 else np.float32(1.0)) * coeff
+                d_values[pos] = (2.0 if j == n-1 else 1.0) * coeff
                 pos += 1
             if k > 0:
                 d_colInd[pos] = idx - 1
-                d_values[pos] = (np.float32(2.0) if k == n-1 else np.float32(1.0)) * coeff
+                d_values[pos] = (2.0 if k == n-1 else 1.0) * coeff
                 pos += 1
 
             d_colInd[pos] = idx
-            d_values[pos] = np.float32(1.0) - np.float32(6.0)*coeff
+            d_values[pos] = 1.0 - 6.0*coeff
             pos += 1
 
             if k < n-1:
                 d_colInd[pos] = idx + 1
-                d_values[pos] = (np.float32(2.0) if k == 0 else np.float32(1.0)) * coeff
+                d_values[pos] = (2.0 if k == 0 else 1.0) * coeff
                 pos += 1
             if j < n-1:
                 d_colInd[pos] = idx + n
-                d_values[pos] = (np.float32(2.0) if j == 0 else np.float32(1.0)) * coeff
+                d_values[pos] = (2.0 if j == 0 else 1.0) * coeff
                 pos += 1
             if i < n-1:
                 d_colInd[pos] = idx + (n*n)
-                d_values[pos] = (np.float32(2.0) if i == 0 else np.float32(1.0)) * coeff
+                d_values[pos] = (2.0 if i == 0 else 1.0) * coeff
                 pos += 1
 
     def init_sparse_laplacian_array(n, coeff):
@@ -500,7 +500,7 @@ def numba_spmv(args, kernel_start_event):
     def kernel(d_values, d_colInd, d_rowOffset, x, y):
         i = cuda.grid(1) # type: ignore
         if i < y.shape[0]:
-            acc = float32(0.0)
+            acc = 0.0
             for j in range(d_rowOffset[i], d_rowOffset[i+1]):
                 acc += d_values[j] * x[d_colInd[j]]
 
@@ -508,7 +508,7 @@ def numba_spmv(args, kernel_start_event):
 
 
     with nvtx.annotate("Numba-SpMV: Value Init"):
-        u0, dx, num_steps = _init_heat_equation(args)
+        u0, dx, num_steps = init_heat_equation(args)
         nx = args.grid_size
         coeff = ALPHA*DT / dx**2
         d_values, d_colInd, d_rowOffset = init_sparse_laplacian_array(nx, coeff)
@@ -579,7 +579,7 @@ def numba_stencil(args, kernel_start_event):
 
 
     with nvtx.annotate("Numba-Stencil: Value Init"):
-        u, dx, num_steps = _init_heat_equation(args)
+        u, dx, num_steps = init_heat_equation(args)
         N = u.shape[0] #? grid_size
         u_step = cuda.device_array(u.shape, dtype=u.dtype)
         bpg = nu.calculate_bpg(u.shape, TPB_3D) #TODO: change with get_blocks

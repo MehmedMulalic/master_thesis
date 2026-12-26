@@ -4,7 +4,7 @@
 #include <vector>
 
 struct CSRMatrix {
-    std::vector<float> data;
+    std::vector<double> data;
     std::vector<int> indices;
     std::vector<int> indptr;
     
