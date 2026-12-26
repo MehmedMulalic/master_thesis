@@ -4,7 +4,6 @@ include("JuliaMethods.jl")
 using .JuliaMethods
 using BenchmarkTools
 using CUDA
-using Random
 using ArgParse
 
 const SAMPLES = 10
@@ -107,12 +106,11 @@ function parse_cli()
     return args
 end
 
-Random.seed!()
 CUDA.allowscalar(false)
 args = parse_cli()
 
 implementation = workload_map[args["workload"]]
-implementation(args)
+println("Result: ", implementation(args))
 # warm up runs
 # CUDA.@sync implementation(args)
 # _ = @benchmark CUDA.@sync(implementation($args)) samples=SAMPLES evals=1
