@@ -9,16 +9,14 @@ using FFTW, Krylov
 export julia_monte_carlo, julia_conjugate_gradient, julia_dcs
 export julia_spectral, julia_spmv, julia_stencil
 
-const TypeAlias = Float32
-const CGTypeAlias = Float64
+const FloatTypeAlias = Float64
 const IntegerTypeAlias = Int32
 
 const TPB_3D = (4, 8, 8)
 
-const K_E   = 8.987551786214f9    # https://en.wikipedia.org/wiki/Coulomb%27s_law
-const ALPHA = 1.6563f-4
-const DT    = 0.0003f0
-const PI    = Float32(pi)
+const K_E   = 8.987551786214e9    # https://en.wikipedia.org/wiki/Coulomb%27s_law
+const ALPHA = 1.6563e-4           # Thermal diffusivity of pure silver (99.9%) (m^2/s)
+const DT    = 0.0003              # Time step (s)
 
 @inline function philox4x32_10(c0::UInt32, c1::UInt32, c2::UInt32, c3::UInt32,
                                k0::UInt32, k1::UInt32)
@@ -72,12 +70,12 @@ Assumes x0 = y0 = z0.
 Returns the initial condition u0 stored on the device, spacing Δx, and the number of steps.
 """
 @inline function init_heat_equation(args, stability=true)
-    A = 100.0f0                             # Peak temperature (°C)
-    sigma_initial = 0.2f0                   # Initial width (m)
-    alpha = 1.6563f-4                       # Thermal diffusivity of pure silver (99.9%) (m^2/s)
+    A = 100.0                             # Peak temperature (°C)
+    sigma_initial = 0.2                   # Initial width (m)
+    alpha = 1.6563e-4                       # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 
-    x0 = y0 = z0 = 0.5f0                    # Center
-    Lx = Ly = Lz = 1.0f0                    # Domain limit (metres)
+    x0 = y0 = z0 = 0.5                    # Center
+    Lx = Ly = Lz = 1.0                    # Domain limit (metres)
     nx = ny = nz = args["grid-size"]
 
     dx = Lx / (nx - 1)                      # x spacing
@@ -90,12 +88,12 @@ Returns the initial condition u0 stored on the device, spacing Δx, and the numb
         throw(StabilityError("Unstable simulation; must be below 0.167. Current r: $(r)"))
     end
 
-    d_x = CuArray{TypeAlias}(undef, nx)
-    d_y = CuArray{TypeAlias}(undef, ny)
-    d_z = CuArray{TypeAlias}(undef, nz)
-    d_x .= range(0.0f0, Lx, nx)
-    d_y .= range(0.0f0, Ly, ny)
-    d_z .= range(0.0f0, Lz, nz)
+    d_x = CuArray{FloatTypeAlias}(undef, nx)
+    d_y = CuArray{FloatTypeAlias}(undef, ny)
+    d_z = CuArray{FloatTypeAlias}(undef, nz)
+    d_x .= range(0.0, Lx, nx)
+    d_y .= range(0.0, Ly, ny)
+    d_z .= range(0.0, Lz, nz)
     X = reshape(d_x, :, 1, 1)
     Y = reshape(d_y, 1, :, 1)
     Z = reshape(d_z, 1, 1, :)
@@ -106,7 +104,7 @@ Returns the initial condition u0 stored on the device, spacing Δx, and the numb
             (X .- x0).^2 .+
             (Y .- y0).^2 .+
             (Z .- z0).^2
-        ) ./ (2.0f0 * sigma_initial^2)
+        ) ./ (2.0 * sigma_initial^2)
     )
 
     return u0, dx, num_steps
@@ -153,12 +151,12 @@ function julia_monte_carlo(args, seed::Int64=0)
 end
 
 """
-Implementation which uses Conjugate Gradient to solve -d^2u/dx^2 = sin(PI * x) with
-Dirichlet boundary conditions, u(0) = u(1) = 0, whose exact solution is known to be u = sin(PI*x) / PI**2.
+Implementation which uses Conjugate Gradient to solve -d^2u/dx^2 = sin(pi * x) with
+Dirichlet boundary conditions, u(0) = u(1) = 0, whose exact solution is known to be u = sin(pi*x) / pi**2.
 
 Initial x is set exclusively to 0. Uses double precision float64 in order to achieve convergence tolerance.
 1. Build the sparse Laplacian matrix A
-2. Calculate the right-hand-side vector b = sin(PI * x)
+2. Calculate the right-hand-side vector b = sin(pi * x)
 3. Apply CG to solve A*x = b until convergence
 """
 function julia_conjugate_gradient(args)
@@ -170,7 +168,7 @@ function julia_conjugate_gradient(args)
 
     # Laplacian representation with spacing h
     # -d^2u/dx^2 = -u[i-1] + 2u[i] - u[i+1], thus off-diagonals are -1 and diagonals are 2
-    @NVTX.range "Julia-CG: Value Init" begin
+    NVTX.@range "Julia-CG: Value Init" begin
         h         = 1.0 / (args["N"] + 1)
         main_diag = fill(2.0, args["N"])
         off_diag  = fill(-1.0, args["N"]-1)
@@ -180,23 +178,22 @@ function julia_conjugate_gradient(args)
         A ./= (h^2)
 
         # Grid skips the 0 boundary values
-        # Au = sin(PI * x); b = sin(PI * x); Au = b
-        grid = CuArray{CGTypeAlias}(undef, args["N"+2])
+        # Au = sin(pi * x); b = sin(pi * x); Au = b
         grid = range(0.0, 1.0, length=args["N"]+2)[2:end-1]
-        d_b = cu(sin.(pi .* grid))
+        d_b = CuArray{FloatTypeAlias}(sin.(pi .* grid))
 
         d_A = CUDA.CuSparseMatrixCSR{CGTypeAlias}(A)
     end
     
-    @NVTX.range "Julia-CG: Warm-Up Kernel" begin
+    NVTX.@range "Julia-CG: Warm-Up Kernel" begin
         _ = Krylov.cg(d_A, d_b; rtol=1e-10, itmax=args["maxiter"])
     end
 
-    @NVTX.range "Julia-CG: Main Kernel" begin
+    NVTX.@range "Julia-CG: Main Kernel" begin
         u, stats = Krylov.cg(d_A, d_b; rtol=1e-10, itmax=args["maxiter"])
     end
 
-    residual = norm(b - d_A*u) / norm(b)
+    residual = norm(d_b - d_A*u) / norm(d_b)
     if residual > 1e-4
         @printf("\nWarning: Residual is %f, consider increasing maxiter\n", residual)
     end
@@ -300,14 +297,14 @@ function julia_spectral(args)
     end
 
 
-    @NVTX.range "Julia-Spectral: Value Init" begin
+    NVTX.@range "Julia-Spectral: Value Init" begin
         u0, dx, num_steps = init_heat_equation(args, stability=false)
         N = size(u0, 1)
 
         # Frequency grid
-        kx = PI .* (0:N-1) ./ N
-        ky = PI .* (0:N-1) ./ N
-        kz = PI .* (0:N-1) ./ N
+        kx = pi .* (0:N-1) ./ N
+        ky = pi .* (0:N-1) ./ N
+        kz = pi .* (0:N-1) ./ N
         KX = reshape(kx, :, 1, 1)
         KY = reshape(ky, 1, :, 1)
         KZ = reshape(kz, 1, 1, :)
@@ -320,11 +317,11 @@ function julia_spectral(args)
         )
     end
     
-    @NVTX.range "Julia-Spectral: Warm-Up Kernel" begin
+    NVTX.@range "Julia-Spectral: Warm-Up Kernel" begin
         _ = kernel(u0, k_squared, 1, ALPHA, DT)
     end
 
-    @NVTX.range "Julia-Spectral: Main Kernel" begin
+    NVTX.@range "Julia-Spectral: Main Kernel" begin
         u_final = kernel(u0, k_squared, num_steps, ALPHA, DT)
     end
     
@@ -346,14 +343,14 @@ function julia_spmv(args)
     @printf("Grid size             :    [%d, %d, %d]\n", args["grid-size"], args["grid-size"], args["grid-size"])
     @printf("Amount of iterations  :    %d\n\n", args["iterations"])
 
-    function init_sparse_laplacian_array(n, dx::Float32)
+    function init_sparse_laplacian_array(n, dx::Float64)
         lower  = ones(n-1)
-        middle = fill(-2.0f0, n)
+        middle = fill(-2.0, n)
         upper  = ones(n-1)
 
         # Neumann BC
-        lower[end] = 2.0f0
-        upper[1]   = 2.0f0
+        lower[end] = 2.0
+        upper[1]   = 2.0
         
         D = spdiagm(-1 => lower, 0 => middle, 1 => upper)
         I = sparse(I, n, n)
@@ -376,7 +373,7 @@ function julia_spmv(args)
     end
     
     
-    @NVTX.range "Julia-SpMV: Value Init" begin
+    NVTX.@range "Julia-SpMV: Value Init" begin
         u0, dx, num_steps = init_heat_equation(args)
         L = init_sparse_laplacian_array(args.grid_size, dx)
         N = length(u0)
@@ -386,15 +383,15 @@ function julia_spmv(args)
         M = I + (ALPHA * DT * L)
     end
 
-    @NVTX.range "Julia-SpMV: H2D Communicatin" begin
-        d_M = CUDA.CuSparseArrayCSR{TypeAlias}(M)
+    NVTX.@range "Julia-SpMV: H2D Communicatin" begin
+        d_M = CUDA.CuSparseArrayCSR{FloatTypeAlias}(M)
     end
 
-    @NVTX.range "Julia-SpMV: Warm-Up Kernel" begin
+    NVTX.@range "Julia-SpMV: Warm-Up Kernel" begin
         _ = kernel(u0, d_M, 1)
     end
 
-    @NVTX.range "Julia-SpMV: Main Kernel" begin
+    NVTX.@range "Julia-SpMV: Main Kernel" begin
         u = kernel(u0, d_M, num_steps)
     end
 
@@ -434,7 +431,7 @@ function julia_stencil(args)
                 laplacian = u[ip, j, k] + u[im, j, k] + 
                             u[i, jp, k] + u[i, jm, k] + 
                             u[i, j, kp] + u[i, j, km] - 
-                            6.0f0 * center;
+                            6.0 * center;
 
                 u_step[i, j, k] = center + (coeff * laplacian)
             end
@@ -443,7 +440,7 @@ function julia_stencil(args)
     end
 
 
-    @NVTX.range "Julia-Stencil: Value Init" begin
+    NVTX.@range "Julia-Stencil: Value Init" begin
         u, dx, num_steps = init_heat_equation(args)
         N = args["grid_size"]^3
         u_step = similar(u0)
@@ -451,11 +448,11 @@ function julia_stencil(args)
         blocks = cld.(N, TPB_3D)
     end
 
-    @NVTX.range "Julia-Stencil: Warm-Up Kernel" begin
+    NVTX.@range "Julia-Stencil: Warm-Up Kernel" begin
         @cuda threads=THREADS_3D blocks=blocks stencil_kernel!(u, u_step, N, coeff)
     end
 
-    @NVTX.range "Julia-Stencil: Main Kernel" begin
+    NVTX.@range "Julia-Stencil: Main Kernel" begin
         for _ in 1:num_steps
             @cuda threads=TPB_3D blocks=blocks stencil_kernel!(u, u_step, N, coeff)
             u, u_step = u_step, u
