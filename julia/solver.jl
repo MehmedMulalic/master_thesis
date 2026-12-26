@@ -45,22 +45,22 @@ function parse_cli()
 
         ### Workload specific arguments
 
-        # Monte Carlo
+        "--seed"
+            arg_type = UInt64
+            default = UInt64(42)
+        "--slab-width"
+            arg_type = Float64
+            default = 1.0
+        "--p-scatter"
+            arg_type = Float64
+            default = 0.8
+        "--sigma-t"
+            arg_type = Float64
+            default = 1.0
         "--N"
             arg_type = Int
             default = 100
-            help = "Problem size N for the Monte Carlo integration. Default is 100."
-
-        "--d"
-            arg_type = Int
-            default = 10
-            help = "Dimension d for the Monte Carlo integration. Default is 10."
-
-        "--bound"
-            arg_type = Float64
-            default = 6.0
-            help = "Domain bound used for volume for Monte Carlo. Default value is 6.0, " *
-                "accurate enough for double-point floating values."
+            help = "CG problem size"
 
         # Conjugate Gradient
         "--maxiter"
@@ -77,8 +77,8 @@ function parse_cli()
         # DCS
         "--particle-count"
             arg_type = Int
-            default = 100
-            help = "Amount of particles for the DCS. Default is 100."
+            default = 5000
+            help = "Number of particles for DCS and MC"
 
         # Heat Equation
         "--grid-size"
@@ -100,6 +100,10 @@ function parse_cli()
         end
     end
 
+    1 <= args["particle-count"] <= typemax(UInt32) || error("Invalid particle count")
+    0 < args["slab-width"] < Inf || error("Invalid slab width")
+    0 < args["sigma-t"] < Inf || error("Invalid cross section")
+    0 <= args["p-scatter"] <= 1 || error("Invalid scattering probability")
     return args
 end
 

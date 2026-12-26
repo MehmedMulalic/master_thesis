@@ -6,17 +6,23 @@
 #include <string>
 #include <cstdint>
 
-//? Treba li dodati USM/buffer opciju? kao dodatan validation?
+//? Treba li dodati USM/buffer opciju? jedan je vise lower-level, drugi vise high-level
 struct ParsedArgs {
     std::string framework;
     std::string workload;
     uint64_t seed = 42u;
-    int N = 100;
-    uint32_t maxiter = 5'000;
-    double tol = 1e-10;
-    uint32_t particle_count = 5'000;
-    uint32_t grid_size;
-    uint32_t iterations = 200;
+
+    int N = 100; // cg
+    uint32_t maxiter = 5'000; // cg
+    double tol = 1e-10; // cg
+    
+    uint32_t grid_size = 0; // heat equation
+    uint32_t iterations = 200; // heat equation
+
+    uint32_t particle_count = 5'000; // dcs + monte carlo
+    double domain = 1.0; // monte carlo + heat equation
+    double sigma_t = 1.0; // monte carlo
+    double p_scatter = 0.8; // monte carlo
 };
 
 #endif

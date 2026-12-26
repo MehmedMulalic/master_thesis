@@ -1,3 +1,4 @@
+#include <cmath>
 #include <atomic>
 #include <chrono>
 #include <condition_variable> 
@@ -77,22 +78,17 @@ ParsedArgs parse_args(int argc, char** argv) {
     ->required()
     ->check(CLI::IsMember({"mc", "cg", "dcs", "spectral", "spmv", "stencil"}));
 
-    parser.add_option(
-        "--seed", args.seed,
-        "Seed to pass for the random generator."
-    )
-    ->check([](const std::string &value) {
-        int n = std::stoi(value);
-        if (n < 0) return "Seed must be at least zero";
-        return "";
-    });
+    parser.add_option("--seed", args.seed)->check(CLI::NonNegativeNumber);
+    parser.add_option("--slab-width", args.domain);
+    parser.add_option("--p-scatter", args.p_scatter);
+    parser.add_option("--sigma-t", args.sigma_t);
 
     // Workload specific arguments
 
     // Conjugate Gradient
     parser.add_option(
         "--N", args.N,
-        "Problem size N for the Monte Carlo integration. Default is 100."
+        "CG problem size N. Default is 100."
     );
 
     parser.add_option(
@@ -109,7 +105,7 @@ ParsedArgs parse_args(int argc, char** argv) {
     // DCS and Monte Carlo
     parser.add_option(
         "--particle-count", args.particle_count,
-        "Amount of particles for the DCS. Default is 5,000."
+        "Amount of particles for DCS and MC. Default is 5,000."
     );
 
     // Heat Equation
@@ -136,6 +132,10 @@ ParsedArgs parse_args(int argc, char** argv) {
         }
     }
 
+    if (!args.particle_count || !std::isfinite(args.domain) || args.domain <= 0 ||
+        !std::isfinite(args.sigma_t) || args.sigma_t <= 0 ||
+        !(args.p_scatter >= 0 && args.p_scatter <= 1))
+        throw std::runtime_error("Invalid particle count or slab parameters");
     return args;
 }
 
@@ -335,7 +335,7 @@ int main(int argc, char** argv) {
 
     try {
         double result = workload(args);
-        printf("Result: %f\n", result);
+        printf("Result: %.17g\n", result);
     }
     catch (const std::exception& e) {
         std::cerr << "Workload execution failed: " << e.what() << std::endl;

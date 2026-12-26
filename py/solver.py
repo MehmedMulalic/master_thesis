@@ -1,3 +1,4 @@
+import math
 from argparse import ArgumentParser
 from queue import Empty
 from pathlib import Path
@@ -65,7 +66,7 @@ def parse_args():
         "--N",
         type=int,
         default=100_000,
-        help="Problem size N for the Monte Carlo integration. Default is 100.", #TODO this needs to change
+        help="CG problem size N. Default is 100,000.",
     )
 
     parser.add_argument(
@@ -88,7 +89,7 @@ def parse_args():
         "--particle-count",
         type=int,
         default=5_000,
-        help="Amount of particles for the DCS. Default is 5,000."
+        help="Amount of particles for DCS and MC. Default is 5,000."
     )
 
     # Heat Equation
@@ -106,8 +107,11 @@ def parse_args():
             "Default is 200.",
     )
 
-    #TODO treba dodati seed argument
-    parser.add_argument( #? jel ovo za heat equation
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--slab-width", type=float, default=1.0)
+    parser.add_argument("--p-scatter", type=float, default=0.8)
+    parser.add_argument("--sigma-t", type=float, default=1.0)
+    parser.add_argument(
         "--t-final",
         type=float,
         default=5,
@@ -120,6 +124,11 @@ def parse_args():
         if args.grid_size is None or args.grid_size <= 0:
             parser.error("Grid size must be a positive integer")
 
+    if not 0 <= args.seed < 2**64 or not 1 <= args.particle_count < 2**32:
+        parser.error("Expected a uint64 seed and positive uint32 particle count")
+    if not (0 < args.slab_width < math.inf and 0 < args.sigma_t < math.inf
+            and 0 <= args.p_scatter <= 1):
+        parser.error("Invalid slab parameters")
     return args
 
 def monitor(queue, stop_event, ready_event, kernel_start_event):
