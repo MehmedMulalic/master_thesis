@@ -157,7 +157,7 @@ __global__ void dct_phase_correction(const cufftDoubleComplex* __restrict__ V,
     // From (19a)
     // W^{k}_{4N} = e^-jθ, where
     // θ = kπ/2N
-    float s, c;
+    double s, c;
     sincospi(k / (2.0*N), &s, &c);
 
     C[idx] = 2.0 * (v.x * c + v.y * s); // C[k] = 2 * real part
@@ -324,11 +324,11 @@ __global__ void dcs_kernel(double *atoms, double *result, uint32_t particle_coun
     }
 }
 
-__global__ void fill_atoms(double *atoms, uint32_t n, uint32_t grid_size, uint32_t k0, uint32_t k1) {
-    const uint32_t idx = threadIdx.x + blockIdx.x * blockDim.x;
+__global__ void fill_atoms(double *atoms, uint64_t n, uint64_t grid_size, uint64_t k0, uint64_t k1) {
+    const uint64_t idx = threadIdx.x + blockIdx.x * blockDim.x;
     if (idx >= n) return;
 
-    atom32_t a = philox_atom32(idx, grid_size, k0, k1);
+    atom64_t a = philox_atom64(idx, grid_size, k0, k1);
     atoms[4*idx + 0] = a.x;
     atoms[4*idx + 1] = a.y;
     atoms[4*idx + 2] = a.z;

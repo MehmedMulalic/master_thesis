@@ -236,8 +236,8 @@ double cuda_spectral(const ParsedArgs &args) { //* DONE
         
         // FFT init
         cufftHandle planR2C, planC2R;
-        CHECK_CUFFT(cufftPlan1d(&planR2C, n, CUFFT_R2C, batch));
-        CHECK_CUFFT(cufftPlan1d(&planC2R, n, CUFFT_C2R, batch));
+        CHECK_CUFFT(cufftPlan1d(&planR2C, n, CUFFT_D2Z, batch));
+        CHECK_CUFFT(cufftPlan1d(&planC2R, n, CUFFT_Z2D, batch));
         
         cufftDoubleReal *d_orderedInput, *d_C;
         CHECK_CUDA(cudaMalloc(&d_orderedInput, sizeof(cufftDoubleReal) * elementCount));
