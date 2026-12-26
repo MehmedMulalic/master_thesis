@@ -23,6 +23,46 @@ K_E    = 8.987551786214e9   # https://en.wikipedia.org/wiki/Coulomb%27s_law
 ALPHA  = 1.6563e-4          # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 DT     = 0.0003             # Time step (s)
 
+@cuda.jit(device=True, inline=True)
+def mul_high(a, b):
+    MASK = np.uint64(0xFFFFFFFF)
+    al, ah = a & MASK, a >> 32
+    bl, bh = b & MASK, b >> 32
+    t = ah * bl + ((al * bl) >> 32)
+    return ah * bh + (t >> 32) + ((al * bh + (t & MASK)) >> 32)
+
+@cuda.jit(device=True)
+def philox4x64_10(c0, c1, c2, c3, seed):
+    M0, M1 = np.uint64(0xD2E7470EE14C6C93), np.uint64(0xCA5A826395121157)
+    W0, W1 = np.uint64(0x9E3779B97F4A7C15), np.uint64(0xBB67AE8584CAA73B)
+    k0, k1 = np.uint64(seed & 0xFFFFFFFF), np.uint64(seed >> 32)
+
+    for _ in range(10):
+        c0 = mul_high(M1, c2) ^ c1 ^ k0
+        c1 = M1 * c2
+        c2 = mul_high(M0, c0) ^ c3 ^ k1
+        c3 = M0 * c0
+        k0 += W0
+        k1 += W1
+        
+    return c0, c1, c2, c3
+
+@cuda.jit(device=True, inline=True)
+def uniform64(x):
+    return np.float64(x >> 11) * 2.0**-53
+
+@cuda.jit
+def fill_atoms(atoms, n, grid_size, seed):
+    i = cuda.grid(1)
+    if i < n:
+        a, b, c, d = philox4x64_10(np.uint64(i), 0, 0, 0, seed)
+        range = np.uint64(grid_size + 1)
+
+        atoms[i, 0] = mul_high(a, range)
+        atoms[i, 1] = mul_high(b, range)
+        atoms[i, 2] = mul_high(c, range)
+        atoms[i, 3] = uniform64(d)*1e-5 - 5e-6
+
 def get_blocks(N):
     return (N + TPB - 1) // TPB
 
@@ -224,48 +264,9 @@ def numba_dcs(args, kernel_start_event):
     2. Calculate U = k_e * (Ei qi/ri)
     """
 
-    M0, M1 = np.uint64(0xD2511F53), np.uint64(0xCD9E8D57) #! CHANGE TO 64 BIT
-    W0, W1 = np.uint32(0x9E3779B9), np.uint32(0xBB67AE85)
-    MASK = np.uint32(0XFFFFFFFF)
-
     print("")
     print(f"Grid size:              [{args.grid_size}, {args.grid_size}, {args.grid_size}]")
     print(f"Amount of particles:    {args.particle_count}")
-
-    @cuda.jit(device=True)
-    def philox4x32_10(c0, c1, c2, c3, k0, k1):
-        for _ in range(10):
-            p0 = M0 * np.uint64(c0)
-            p1 = M1 * np.uint64(c2)
-
-            hi0 = np.uint32(p0 >> 32)
-            hi1 = np.uint32(p1 >> 32)
-            lo0 = np.uint32(p0 & MASK)
-            lo1 = np.uint32(p1 & MASK)
-
-            c0 = hi1 ^ c1 ^ k0
-            c1 = lo1
-            c2 = hi0 ^ c3 ^ k1
-            c3 = lo0
-
-            k0 = np.uint32((np.uint64(k0) + W0) & MASK)
-            k1 = np.uint32((np.uint64(k1) + W1) & MASK)
-
-        return c0, c1, c2, c3
-
-    @cuda.jit
-    def fill_atoms(d_atoms, n, grid_size, k0, k1):
-        idx = cuda.grid(1) # type: ignore
-        if idx < n:
-            r0, r1, r2, r3 = philox4x32_10(np.uint32(idx), np.uint32(0), np.uint32(0), np.uint32(0), k0, k1)
-            range = np.uint64(grid_size) + np.uint64(1)
-
-            d_atoms[idx, 0] = np.float32((np.uint64(r0) * range) >> 32)
-            d_atoms[idx, 1] = np.float32((np.uint64(r1) * range) >> 32)
-            d_atoms[idx, 2] = np.float32((np.uint64(r2) * range) >> 32)
-
-            uniform = np.float64(r3 >> 8) * (2.0**-24)
-            d_atoms[idx, 3] = np.float32(uniform*1e-5 - 5e-6)
     
     @cuda.jit
     def kernel(d_atoms, result, particle_count, grid_size, k_e):
