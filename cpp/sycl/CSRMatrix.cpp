@@ -1,14 +1,11 @@
-#include <random>
+#include "Philox.cuh"
 #include <vector>
 #include <algorithm>
 #include <unordered_set>
 #include "CSRMatrix.hpp"
 
-CSRMatrix generate_random_csr(int N, double density, unsigned seed) {
-    std::mt19937_64 gen(seed);
-    std::uniform_real_distribution<float> val_dist(0.0f, 1.0f);
-    std::uniform_int_distribution<int> idx_dist(0, N - 1);
-
+CSRMatrix generate_random_csr(int N, double density, std::uint64_t seed) {
+    uint64_t draw = 0;
     long long target_nnz = static_cast<long long>(density * N * N);
 
     // Generate unique (row, col) pairs -> use a set keyed by flattened index
@@ -19,8 +16,9 @@ CSRMatrix generate_random_csr(int N, double density, unsigned seed) {
     coords.reserve(target_nnz);
 
     while (static_cast<long long>(coords.size()) < target_nnz) {
-        int r = idx_dist(gen);
-        int c = idx_dist(gen);
+        u4_64 words = philox4x64_10(draw++, 0, 0, 0, seed, 0);
+        int r = mul_high64(words.x, N);
+        int c = mul_high64(words.y, N);
         long long key = static_cast<long long>(r) * N + c;
         if (seen.insert(key).second) {          // true if newly inserted
             coords.emplace_back(r, c);
@@ -37,7 +35,7 @@ CSRMatrix generate_random_csr(int N, double density, unsigned seed) {
     mat.indptr.assign(N + 1, 0);
 
     for (int i = 0; i < mat.nnz; ++i) {
-        mat.data[i]    = val_dist(gen);
+        mat.data[i]    = uniform64(philox4x64_10(i, 1, 0, 0, seed, 0).x);
         mat.indices[i] = coords[i].second;
         mat.indptr[coords[i].first + 1]++;
     }

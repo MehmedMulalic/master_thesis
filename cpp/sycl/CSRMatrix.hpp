@@ -2,6 +2,7 @@
 #define CSRMAT_H
 
 #include <vector>
+#include <cstdint>
 
 struct CSRMatrix {
     std::vector<double> data;
@@ -11,6 +12,6 @@ struct CSRMatrix {
     int rows, cols, nnz;
 };
 
-CSRMatrix generate_random_csr(int N, double density, unsigned seed) {}
+CSRMatrix generate_random_csr(int N, double density, std::uint64_t seed);
 
 #endif
