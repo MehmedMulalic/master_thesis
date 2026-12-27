@@ -17,14 +17,13 @@ __global__ void fill_atoms(double *atoms, uint64_t n, uint64_t grid_size, uint64
     uint64_t i = threadIdx.x + blockIdx.x * blockDim.x;
     if (i >= n) return;
     
-    atom32_t a = philox_atom64(i, grid_size, k0, k1);
+    atom64_t a = philox_atom64(i, grid_size, k0, k1);
     atoms[4*i + 0] = a.x;
     atoms[4*i + 1] = a.y;
     atoms[4*i + 2] = a.z;
     atoms[4*i + 3] = a.q;
 }
 '''
-# Disable fused multiply-add to match other frameworks
 fill = cp.RawKernel(PHILOX + FILL_KERNEL, "fill_atoms")
 
 def _init_heat_equation(args, stability=True):
@@ -186,7 +185,7 @@ def cupy_dcs(args, kernel_start_event): #! 64 bit
     Due to a large 3D grid, batch processing is required with a default batch size of 65,536.
     Atoms are defined as an array [x, y, z, q] where x, y, z represent the position and q is the charge.
 
-    The implementation uses a device-side Philox4x32-10 RNG with a seed of 42
+    The implementation uses a device-side Philox4x64-10 RNG
     to generate deteministic atom positions and charges.
 
     The algorithm is defined with the following steps:
@@ -200,17 +199,14 @@ def cupy_dcs(args, kernel_start_event): #! 64 bit
 
     def make_atoms(n, grid_size, seed):
         """
-        Utilizes the Philox4x32-10 RNG to define seeded deterministic values directly on the device.
+        Utilizes the Philox4x64-10 RNG to define seeded deterministic values directly on the device.
         Returns the device pointer.
         """
         d_atoms = cp.empty((n, 4), dtype=FLOAT_TYPE_ALIAS)
 
         tpb = 256
         bpg = (n + tpb - 1) // tpb
-        seed_lo = seed & 0xFFFFFFFF
-        seed_hi = seed >> 32
-        fill((bpg,), (tpb,), (d_atoms, np.uint64(n), np.uint64(grid_size),
-            np.uint64(seed_lo), np.uint64(seed_hi)))
+        fill((bpg,), (tpb,), (d_atoms, np.uint64(n), np.uint64(grid_size), np.uint64(seed & 0xFFFFFFFF), np.uint64(seed >> 32)))
 
         return d_atoms
 
@@ -245,7 +241,7 @@ def cupy_dcs(args, kernel_start_event): #! 64 bit
         return result.reshape(nz, ny, nx)
 
     with nvtx.annotate("CuPy-DCS: Value Init"):
-        d_atoms = make_atoms(args.particle_count, args.grid_size, 42)
+        d_atoms = make_atoms(args.particle_count, args.grid_size, args.seed)
 
     with nvtx.annotate("CuPy-DCS: Warm-Up Kernel"):
         _ = kernel(d_atoms)
@@ -353,9 +349,9 @@ def cupy_spmv(args, kernel_start_event):
         middle = cp.full(n, -2.0, dtype=FLOAT_TYPE_ALIAS)
         upper  = cp.ones(n-1, dtype=FLOAT_TYPE_ALIAS)
 
-        # Neumann BC #! THIS NEES TO CHANGE TO MIDDLE, WHY?
-        lower[-1] = cp.float32(2.0)
-        upper[0]  = cp.float32(2.0)
+        # Neumann BC
+        lower[-1] = 2.0
+        upper[0]  = 2.0
         
         D = diags([lower, middle, upper], [-1, 0, 1], shape=(n, n), format="csr", dtype=FLOAT_TYPE_ALIAS)
         I = identity(n, format="csr", dtype=FLOAT_TYPE_ALIAS)
