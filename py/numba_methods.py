@@ -24,7 +24,7 @@ ALPHA  = 1.6563e-4          # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 DT     = 0.0003             # Time step (s)
 
 @cuda.jit(device=True, inline=True)
-def mul_high(a, b):
+def mul_high(a: np.uint64, b: np.uint64):
     MASK = np.uint64(0xFFFFFFFF)
     al, ah = a & MASK, a >> 32
     bl, bh = b & MASK, b >> 32
@@ -32,30 +32,28 @@ def mul_high(a, b):
     return ah * bh + (t >> 32) + ((al * bh + (t & MASK)) >> 32)
 
 @cuda.jit(device=True)
-def philox4x64_10(c0, c1, c2, c3, seed):
+def philox4x64_10(c0: np.uint64, c1: np.uint64, c2: np.uint64, c3: np.uint64, seed: np.uint64):
     M0, M1 = np.uint64(0xD2E7470EE14C6C93), np.uint64(0xCA5A826395121157)
     W0, W1 = np.uint64(0x9E3779B97F4A7C15), np.uint64(0xBB67AE8584CAA73B)
-    k0, k1 = np.uint64(seed & 0xFFFFFFFF), np.uint64(seed >> 32)
+    k0, k1 = seed, np.uint64(0)
 
     for _ in range(10):
-        c0 = mul_high(M1, c2) ^ c1 ^ k0
-        c1 = M1 * c2
-        c2 = mul_high(M0, c0) ^ c3 ^ k1
-        c3 = M0 * c0
+        c0, c1, c2, c3 = (mul_high(M1, c2) ^ c1 ^ k0, M1 * c2,
+                          mul_high(M0, c0) ^ c3 ^ k1, M0 * c0)
         k0 += W0
         k1 += W1
         
     return c0, c1, c2, c3
 
 @cuda.jit(device=True, inline=True)
-def uniform64(x):
+def uniform64(x: np.uint64):
     return np.float64(x >> 11) * 2.0**-53
 
 @cuda.jit
-def fill_atoms(atoms, n, grid_size, seed):
+def fill_atoms(atoms, n, grid_size, seed: np.uint64):
     i = cuda.grid(1)
     if i < n:
-        a, b, c, d = philox4x64_10(np.uint64(i), 0, 0, 0, seed)
+        a, b, c, d = philox4x64_10(np.uint64(i), np.uint64(0), np.uint64(0), np.uint64(0), seed)
         range = np.uint64(grid_size + 1)
 
         atoms[i, 0] = mul_high(a, range)

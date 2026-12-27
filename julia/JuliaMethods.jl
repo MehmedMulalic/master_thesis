@@ -78,13 +78,10 @@ end
 @inline function philox4x64_10(c0::UInt64, c1::UInt64, c2::UInt64, c3::UInt64, seed::UInt64)
     M0, M1 = 0xD2E7470EE14C6C93, 0xCA5A826395121157
     W0, W1 = 0x9E3779B97F4A7C15, 0xBB67AE8584CAA73B
-    k0, k1 = UInt64(seed & 0xFFFFFFFF), UInt64(seed >> 32)
-
+    k0, k1 = seed, UInt64(0)
     for _ in 1:10
-        c0 = mul_high(m1, c2) ⊻ c1 ⊻ k0
-        c1 = m1 * c2
-        c2 = mul_high(m0, c0) ⊻ c3 ⊻ k1
-        c3 = m0 * c0
+        c0, c1, c2, c3 = (mul_high(M1, c2) ⊻ c1 ⊻ k0, M1 * c2,
+                          mul_high(M0, c0) ⊻ c3 ⊻ k1, M0 * c0)
         k0 += W0
         k1 += W1
     end
@@ -92,14 +89,14 @@ end
     return c0, c1, c2, c3
 end
 
-@inline uniform64(x) = FloatTypeAlias(x >> 11) * 2^-53
+@inline uniform64(x) = FloatTypeAlias(x >> 11) * 0x1.0p-53
 
 function fill_atoms!(atoms, grid_size, seed)
     tid = UInt64(blockIdx().x - 1) * UInt64(blockDim().x) + UInt64(threadIdx().x - 1)
     tid >= size(atoms, 1) && return nothing
 
     i = Int(tid) + 1
-    a, b, c, d = philox4x64_10(tid, 0, 0, 0, seed)
+    a, b, c, d = philox4x64_10(tid, UInt64(0), UInt64(0), UInt64(0), seed)
     range = UInt64(grid_size + 1)
 
     @inbounds begin
@@ -120,9 +117,9 @@ function neutron!(tally, steps, n, domain, scatter, sigma_t, seed)
     while tid < n
         x, mu = 0.0, 1.0
         collision = UInt64(0)
-        
+
         while true
-            a, b, c, d = philox4x64_10(tid, collision, 0, 0, seed)
+            a, b, c, d = philox4x64_10(tid, collision, UInt64(0), UInt64(0), seed)
 
             # Free flight
             s = -log(1.0 - uniform64(a)) / sigma_t
@@ -136,7 +133,7 @@ function neutron!(tally, steps, n, domain, scatter, sigma_t, seed)
             elseif x < 0.0
                 n_reflection += 1
                 break
-            
+
             # Particle absorbed or scattered?
             elseif uniform64(b) >= scatter
                 n_absorption += 1
@@ -153,7 +150,7 @@ function neutron!(tally, steps, n, domain, scatter, sigma_t, seed)
     CUDA.@atomic tally[1] += n_transmission
     CUDA.@atomic tally[2] += n_reflection
     CUDA.@atomic tally[3] += n_absorption
-    CUDA.@atomic steps += num_steps
+    CUDA.@atomic steps[1] += num_steps
     return nothing
 end
 
@@ -166,20 +163,21 @@ function julia_monte_carlo(args)
     
     n = args["particle-count"]
     d_tally = CUDA.zeros(UInt64, 3)
-    d_steps = CUDA.zeros(Uint64, 1)
+    d_steps = CUDA.zeros(UInt64, 1)
     params = (d_tally, d_steps, n, args["slab-width"], args["p-scatter"], args["sigma-t"], args["seed"])
 
     NVTX.@range "Julia-MC: Warm-Up Kernel" begin
-        CUDA.@sync @cuda threads=TPB blocks=cld(n, 256) neutron!(params...)
+        CUDA.@sync @cuda threads=TPB blocks=cld(n, TPB) neutron!(params...)
     end
     fill!(d_tally, UInt64(0))
+    fill!(d_steps, UInt64(0))
 
     NVTX.@range "Julia-MC: Main Kernel" begin
-        CUDA.@sync @cuda threads=TPB blocks=cld(n, 256) neutron!(params...)
+        CUDA.@sync @cuda threads=TPB blocks=cld(n, TPB) neutron!(params...)
     end
 
     t, r, a = Array(d_tally)
-    steps = Array(d_steps)
+    steps = only(Array(d_steps))
     (t + r + a == n && steps >= n) || error("Invalid slab tallies")
     println("transmitted=$t reflected=$r absorbed=$a steps=$steps")
     return t / n
@@ -241,7 +239,7 @@ Implementation of the Direct Coulomb Summation.
 Due to a large 3D grid, batch processing is required with a default batch size of 65,536.
 Atoms are defined as an array [x, y, z, q] where x, y, z represent the position and q is the charge.
 
-The implementation uses a device-side Philox4x32-10 RNG with a seed of 42
+The implementation uses a device-side Philox4x64-10 RNG with the supplied seed
 to generate deteministic atom positions and charges.
 
 The algorithm is defined with the following steps:
