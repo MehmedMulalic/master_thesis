@@ -237,13 +237,14 @@ def workload(queue, args, kernel_start_event):
             "type": "error",
             "message": "An error occured"
         })
+        raise
 
 def _print_workload(message):
     print("\r" + " " * 100 + "\r", end="")
     logging.info("")
     logging.info("GPU Summary:")
     logging.info(f"  * Runtime  :    {message['runtime_ms']:,.3f} ms")
-    logging.info(f"  * Result   :    {message['result']:,.3f}")
+    logging.info(f"  * Result   :    {message['result']}")
     logging.info("")
 
 def _print_gpu(message):
@@ -330,6 +331,9 @@ if __name__ == "__main__":
 
     workload_process.join()
     monitor_process.join(timeout=30)
+
+    if workload_process.exitcode:
+        sys.exit(1)
 
     # Fetch summary
     while True:
