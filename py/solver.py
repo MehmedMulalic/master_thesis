@@ -1,5 +1,5 @@
 import math
-from argparse import ArgumentParser
+from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser
 from queue import Empty
 from pathlib import Path
 import multiprocessing as mp
@@ -38,97 +38,48 @@ logging.basicConfig(
     ]
 )
 
-def parse_args():
+def parse_args(argv=None):
     parser = ArgumentParser(
-        description="Run the multi-framework GPU solver.",
+        description="Run a GPU workload.",
+        formatter_class=ArgumentDefaultsHelpFormatter,
+        allow_abbrev=False,
     )
+    parser.add_argument("--framework", choices=FRAMEWORKS, required=True)
+    parser.add_argument("--workload", choices=NUM_METHOD, required=True)
+    parser.add_argument("--seed", type=int, default=42, help="Unsigned 64-bit Philox seed.")
 
-    parser.add_argument(
-        "--framework",
-        choices=["cupy", "numba"],
-        required=True,
-        help="Computational framework to use.",
-    )
+    parser.add_argument("--N", type=int, default=100, help="CG problem size.")
+    parser.add_argument("--maxiter", type=int, default=5_000, help="CG iteration limit.")
+    parser.add_argument("--tol", type=float, default=1e-10, help="CG relative tolerance.")
 
-    parser.add_argument(
-        "--workload",
-        choices=["mc", "cg", "dcs", "spectral", "spmv", "stencil"],
-        required=True,
-        help="Numerical method to calculate: " \
-            "Monte Carlo, Conjugate Gradient, Direct Coulomb Simulation, " \
-            "Spectral, Sparse Matrix Vector, Stencil.",
-    )
+    parser.add_argument("--grid-size", type=int, help="Points per axis for DCS or heat.")
+    parser.add_argument("--t-final", type=float, default=5.0, help="Heat simulation duration in minutes.")
 
-    ### Workload specific arguments
+    parser.add_argument("--particle-count", type=int, default=5_000, help="Number of particles for MC or DCS.")
+    parser.add_argument("--domain", type=float, default=1.0, help="MC domain.")
+    parser.add_argument("--sigma-t", type=float, default=1.0, help="MC total cross section.")
+    parser.add_argument("--p-scatter", type=float, default=0.8, help="MC scattering probability.")
 
-    # Conjugate Gradient
-    parser.add_argument(
-        "--N",
-        type=int,
-        default=100_000,
-        help="CG problem size N. Default is 100,000.",
-    )
+    args = parser.parse_args(argv)
+    for flag, value, low, high in (
+        ("--seed", args.seed, 0, 2**64 - 1),
+        ("--particle-count", args.particle_count, 1, 2**32 - 1),
+        ("--N", args.N, 1, 2**31 - 1),
+        ("--maxiter", args.maxiter, 1, 2**32 - 1),
+    ):
+        if not low <= value <= high:
+            parser.error(f"{flag} must be between {low} and {high}")
 
-    parser.add_argument(
-        "--maxiter",
-        type=int,
-        default=5_000,
-        help="Maximum number of iterations for the Conjugate Gradient. " \
-            "Default is 5,000.",
-    )
+    for flag, value in (("--tol", args.tol), ("--t-final", args.t_final),
+                        ("--domain", args.domain), ("--sigma-t", args.sigma_t)):
+        if not math.isfinite(value) or value <= 0:
+            parser.error(f"{flag} must be finite and positive")
 
-    parser.add_argument(
-        "--tol",
-        type=float,
-        default=1e-10,
-        help="Convergence tolerance for the Conjugate Gradient. Default is 1e-10.",
-    )
-
-    # DCS and Monte Carlo
-    parser.add_argument(
-        "--particle-count",
-        type=int,
-        default=5_000,
-        help="Amount of particles for DCS and MC. Default is 5,000."
-    )
-
-    # Heat Equation
-    parser.add_argument(
-        "--grid-size",
-        type=int,
-        help="Number of grid points along each spatial dimension needed to solve the Heat Equation.",
-    )
-
-    parser.add_argument(
-        "--iterations",
-        type=int,
-        default=200,
-        help="Amount of iterations for Sparse Matrix-Vector Multiplication. " \
-            "Default is 200.",
-    )
-
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--slab-width", type=float, default=1.0)
-    parser.add_argument("--p-scatter", type=float, default=0.8)
-    parser.add_argument("--sigma-t", type=float, default=1.0)
-    parser.add_argument(
-        "--t-final",
-        type=float,
-        default=5,
-        help="The duration for the simulation in minutes. Default is 5 minutes."
-    )
-
-    args = parser.parse_args()
-
-    if args.workload in ("dcs", "spectral", "stencil"):
-        if args.grid_size is None or args.grid_size <= 0:
-            parser.error("Grid size must be a positive integer")
-
-    if not 0 <= args.seed < 2**64 or not 1 <= args.particle_count < 2**32:
-        parser.error("Expected a uint64 seed and positive uint32 particle count")
-    if not (0 < args.slab_width < math.inf and 0 < args.sigma_t < math.inf
-            and 0 <= args.p_scatter <= 1):
-        parser.error("Invalid slab parameters")
+    if not 0 <= args.p_scatter <= 1:
+        parser.error("--p-scatter must be between 0 and 1")
+    if args.workload in ("dcs", "stencil", "spmv", "spectral") and (args.grid_size is None or args.grid_size < 2):
+        parser.error("--grid-size must be at least 2")
+        
     return args
 
 def monitor(queue, stop_event, ready_event, kernel_start_event):

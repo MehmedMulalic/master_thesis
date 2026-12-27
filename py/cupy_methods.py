@@ -4,6 +4,7 @@ import numpy as np
 from pathlib import Path
 from exceptions import StabilityException, ConvergenceException
 
+BATCH = 1 << 26
 FLOAT_TYPE_ALIAS = cp.float64
 
 K_E   = 8.987551786214e9    # https://en.wikipedia.org/wiki/Coulomb%27s_law
@@ -29,26 +30,28 @@ fill = cp.RawKernel(PHILOX + FILL_KERNEL, "fill_atoms")
 def _init_heat_equation(args, stability=True):
     """
     Defines inital values for numerical methods which solve the heat equation.
-    Assumes x0 = y0 = z0.
+    Assumes x0 = y0 = z0 and equal grid spacing dx = dy = dz.
 
     Returns the initial condition u0 stored on the device, spacing Δx, and the number of steps.
     """
     A = 100.0                       # Peak temperature (°C)
-    sigma_initial = 0.2             # Initial width (m)
+    sigma_initial = 0.2             # Initial width (metres)
 
     x0 = y0 = z0 = 0.5              # Center
     Lx = Ly = Lz = 1.0              # Domain limit (metres)
     nx = ny = nz = args.grid_size
 
-    dx = Lx / (nx - 1)              # x spacing (we assume dx=dy=dz in this case)
-    t = round(60 * args.t_final)    # Final time step (s)
-    num_steps = round(t / DT)
-
-    print(f"Simulation duration : {t} seconds\n")
+    dx = Lx / (nx - 1)              # Grid spacing
+    steps = 60.0 * args.t_final / DT
+    if not 0.5 <= steps < 2**31 - 0.5:
+        raise ValueError("--t-final must yield between 1 and 2147483647 time steps")
+        
+    num_steps = int(steps + 0.5)
+    print(f"Simulation duration: {args.t_final} min ({num_steps} steps)\n")
 
     # Stability
-    r = ALPHA * DT / dx**2          # Holds only if equal spacing dx=dy=dz
-    if (r > 1/6) and stability:     # Coefficient for 3D space
+    r = ALPHA * DT / dx**2
+    if (r > 1/6) and stability:
         raise StabilityException(f"Unstable simulation; must be below 0.167. Current r: {r}")
 
     x = cp.linspace(0.0, Lx, nx, dtype=FLOAT_TYPE_ALIAS)
@@ -93,14 +96,8 @@ def cupy_monte_carlo(args, kernel_start_event):
     
     """
 
-    N = args.particle_count
-    SIGMA_T = 1.0
-    BATCH = 1 << 26
-
-    assert N < (1 << 32) #TODO: add assertions in the rest of the code as well
-
     print("")
-    print(f"Problem size N  :    {args.N:>10,}")
+    print(f"Particle count  :    {args.particle_count:>10,}")
 
     def kernel(particle_count, p_scatter, L, seed):
         k0, k1 = args.seed & 0xFFFFFFFF, args.seed >> 32
@@ -120,7 +117,7 @@ def cupy_monte_carlo(args, kernel_start_event):
                 r0, r1, r2, _ = _philox(idx, cp.full(n, collision), cp.zeros(n), cp.zeros(n), k0, k1)
 
                 # Free flight
-                s = -cp.log(_get_uniform(r0)) / SIGMA_T
+                s = -cp.log(_get_uniform(r0)) / args.sigma_t
                 x += mu*s
                 steps += n
 
@@ -145,14 +142,14 @@ def cupy_monte_carlo(args, kernel_start_event):
         return tally, steps
 
     with nvtx.annotate("CuPy-MC: Warm-Up Kernel"):
-        _ = kernel(args.particle_count, args.p_scatter, args.L, args.seed)
+        _ = kernel(args.particle_count, args.p_scatter, args.domain, args.seed)
 
     start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()
     start.record()
 
     with nvtx.annotate("CuPy-MC: Main Kernel"):
-        tally, steps = kernel(args.particle_count, args.p_scatter, args.L, args.seed)
+        tally, steps = kernel(args.particle_count, args.p_scatter, args.domain, args.seed)
 
     end.record()
     end.synchronize()
@@ -185,7 +182,7 @@ def cupy_conjugate_gradient(args, kernel_start_event):
     print("")
     print(f"Problem size N           :    {args.N:>10,}")
     print(f"Maximum iteration count  :    {args.maxiter:>10,}")
-    print(f"Problem tolerance        :    {args.tol:>10f}\n")
+    print(f"Problem tolerance        :    {args.tol:>10g}\n")
 
     with nvtx.annotate("CuPy-CG: Value Init"):
         # Laplacian representation with spacing h

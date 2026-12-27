@@ -16,8 +16,7 @@ const NUM_METHOD = Dict(
     "spmv"      => "Sparse Matrix-Vector Multiplication",
     "stencil"   => "Stencil",
 )
-
-const workload_map = Dict(
+const WORKLOAD_MAP = Dict(
     "mc"        => julia_monte_carlo,
     "cg"        => julia_conjugate_gradient,
     "dcs"       => julia_dcs,
@@ -26,83 +25,73 @@ const workload_map = Dict(
     "stencil"   => julia_stencil,
 )
 
-function parse_cli()
-    s = ArgParseSettings()
-
+function parse_cli(argv=ARGS)
+    s = ArgParseSettings(description="Run a GPU workload.")
     @add_arg_table! s begin
         "--workload"
-            range_tester = x -> x in ["mc", "cg", "dcs", "spectral", "spmv", "stencil"]
             arg_type = String
             required = true
-            help = "Numerical method to calculate: " *
-                "Monte Carlo, Conjugate Gradient, Direct Coulomb Simulation, " *
-                "Spectral, Sparse Matrix Vector, Stencil."
-
-        # "--validate"
-        #     action = "store_true"
-        #     help = "Run a CPU reference calculation and compare the result. BROKEN"
-
-        ### Workload specific arguments
-
+            range_tester = x -> haskey(NUM_METHOD, x)
         "--seed"
             arg_type = UInt64
             default = UInt64(42)
-        "--slab-width"
-            arg_type = Float64
-            default = 1.0
-        "--p-scatter"
-            arg_type = Float64
-            default = 0.8
-        "--sigma-t"
-            arg_type = Float64
-            default = 1.0
+            help = "Unsigned 64-bit Philox seed."
+
         "--N"
             arg_type = Int
             default = 100
-            help = "CG problem size"
-
-        # Conjugate Gradient
+            range_tester = x -> 1 <= x <= typemax(Int32)
+            help = "CG problem size."
         "--maxiter"
             arg_type = Int
-            default = 1000
-            help = "Maximum number of iterations for the Conjugate Gradient. " *
-                "Default is 1000."
-
+            default = 5000
+            range_tester = x -> 1 <= x <= typemax(UInt32)
+            help = "CG iteration limit."
         "--tol"
             arg_type = Float64
             default = 1e-10
-            help = "Convergence tolerance for the Conjugate Gradient. Default is 1e-10."
+            range_tester = x -> 0 < x < Inf
+            help = "CG relative tolerance."
 
-        # DCS
+        "--grid-size"
+            arg_type = Int
+            range_tester = x -> 1 <= x <= typemax(UInt32)
+            help = "Points per axis for DCS or heat."
+        "--t-final"
+            arg_type = Float64
+            default = 5.0
+            range_tester = x -> 0 < x < Inf
+            help = "Heat simulation duration in minutes."
+
         "--particle-count"
             arg_type = Int
             default = 5000
-            help = "Number of particles for DCS and MC"
-
-        # Heat Equation
-        "--grid-size"
-            arg_type = Int
-            help = "Number of grid points along each spatial dimension needed to solve the Heat Equation."
-
-        "--iterations"
-            arg_type = Int
-            default = 200
-            help = "Amount of iterations for Sparse Matrix-Vector Multiplication. " *
-                "Default is 200."
+            range_tester = x -> 1 <= x <= typemax(UInt32)
+            help = "Particles for MC or DCS."
+        "--domain"
+            arg_type = Float64
+            default = 1.0
+            range_tester = x -> 0 < x < Inf
+            help = "MC domain."
+        "--sigma-t"
+            arg_type = Float64
+            default = 1.0
+            range_tester = x -> 0 < x < Inf
+            help = "MC total cross section."
+        "--p-scatter"
+            arg_type = Float64
+            default = 0.8
+            range_tester = x -> 0 <= x <= 1
+            help = "MC scattering probability."
     end
 
-    args = parse_args(s)
-
-    if args["workload"] in ["dcs", "spectral", "stencil"]
-        if isnothing(args["grid-size"]) || args["grid-size"] <= 0
-            error("Grid size must be a positive integer.")
-        end
+    args = parse_args(argv, s)
+    workload = args["workload"]
+    if ((workload == "dcs" || workload == "stencil" || workload == "spmv") && args["grid_size"] < 2):
+        println(stderr, "--grid-size must be at least 2")
+        exit(2)
     end
 
-    1 <= args["particle-count"] <= typemax(UInt32) || error("Invalid particle count")
-    0 < args["slab-width"] < Inf || error("Invalid slab width")
-    0 < args["sigma-t"] < Inf || error("Invalid cross section")
-    0 <= args["p-scatter"] <= 1 || error("Invalid scattering probability")
     return args
 end
 

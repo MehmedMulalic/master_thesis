@@ -21,26 +21,28 @@ const DT    = 0.0003              # Time step (s)
 
 """
 Defines inital values for numerical methods which solve the heat equation.
-Assumes x0 = y0 = z0.
+Assumes x0 = y0 = z0 and equal grid spacing dx = dy = dz.
 
 Returns the initial condition u0 stored on the device, spacing Δx, and the number of steps.
 """
-@inline function init_heat_equation(args, stability=true)
+@inline function init_heat_equation(args; stability=true)
     A = 100.0                             # Peak temperature (°C)
-    sigma_initial = 0.2                   # Initial width (m)
+    sigma_initial = 0.2                   # Initial width (metres)
 
     x0 = y0 = z0 = 0.5                    # Center
     Lx = Ly = Lz = 1.0                    # Domain limit (metres)
     nx = ny = nz = args["grid-size"]
 
-    dx = Lx / (nx - 1)                    # x spacing
-    t = round(60 * args["t_final"])       # Final time step (s)
-    num_steps = round(t / DT)
-
-    printf("Simulation duration : %d seconds\n", num_steps)
+    dx = Lx / (nx - 1)                    # Grid spacing
+    steps = 60.0 * args["t-final"] / DT
+    0.5 <= steps < typemax(Int32) + 0.5 ||
+        throw(ArgumentError("--t-final must yield between 1 and 2147483647 time steps"))
+        
+    num_steps = floor(Int, steps + 0.5)
+    @printf("Simulation duration: %g min (%d steps)\n\n", args["t-final"], num_steps)
 
     # Stability
-    r = alpha * DT / (dx^2)
+    r = ALPHA * DT / (dx^2)
     if r > 1/6 && stability
         throw(StabilityError("Unstable simulation; must be below 0.167. Current r: $(r)"))
     end
@@ -197,7 +199,7 @@ function julia_conjugate_gradient(args)
     @printf("\n")
     @printf("Problem size N           :    %d\n", args["N"])
     @printf("Maximum iteration count  :    %d\n", args["maxiter"])
-    @printf("Problem tolerance        :    %d\n\n", args["tol"])
+    @printf("Problem tolerance        :    %g\n\n", args["tol"])
 
     # Laplacian representation with spacing h
     # -d^2u/dx^2 = -u[i-1] + 2u[i] - u[i+1], thus off-diagonals are -1 and diagonals are 2
@@ -219,11 +221,11 @@ function julia_conjugate_gradient(args)
     end
     
     NVTX.@range "Julia-CG: Warm-Up Kernel" begin
-        _ = Krylov.cg(d_A, d_b; rtol=1e-10, itmax=args["maxiter"])
+        _ = Krylov.cg(d_A, d_b; rtol=args["tol"], itmax=args["maxiter"])
     end
 
     NVTX.@range "Julia-CG: Main Kernel" begin
-        u, stats = Krylov.cg(d_A, d_b; rtol=1e-10, itmax=args["maxiter"])
+        u, stats = Krylov.cg(d_A, d_b; rtol=args["tol"], itmax=args["maxiter"])
     end
 
     residual = norm(d_b - d_A*u) / norm(d_b)
@@ -357,7 +359,6 @@ function julia_spmv(args)
 
     @printf("\n")
     @printf("Grid size             :    [%d, %d, %d]\n", args["grid-size"], args["grid-size"], args["grid-size"])
-    @printf("Amount of iterations  :    %d\n\n", args["iterations"])
 
     function init_sparse_laplacian_array(n, dx::Float64)
         lower  = ones(n-1)
@@ -391,7 +392,7 @@ function julia_spmv(args)
     
     NVTX.@range "Julia-SpMV: Value Init" begin
         u0, dx, num_steps = init_heat_equation(args)
-        L = init_sparse_laplacian_array(args.grid_size, dx)
+        L = init_sparse_laplacian_array(args["grid-size"], dx)
         N = length(u0)
 
         u0 = vec(u)
@@ -458,7 +459,7 @@ function julia_stencil(args)
 
     NVTX.@range "Julia-Stencil: Value Init" begin
         u, dx, num_steps = init_heat_equation(args)
-        N = args["grid_size"]^3
+        N = args["grid-size"]
         u_step = similar(u0)
         coeff = ALPHA * DT / dx^2
         blocks = cld.(N, TPB_3D)

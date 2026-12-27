@@ -59,83 +59,49 @@ inline WorkloadFn get_workload(ParsedArgs args, std::unordered_map<std::string, 
 }
 
 ParsedArgs parse_args(int argc, char** argv) {
-    CLI::App parser{""};
+    CLI::App parser{"Run a GPU workload."};
     ParsedArgs args;
 
-    parser.add_option(
-        "--framework", args.framework,
-        "Computational framework to use."
-    )
-    ->required()
-    ->check(CLI::IsMember({"cuda", "sycl"}));
+    parser.add_option("--framework", args.framework)->required()
+        ->check(CLI::IsMember({"cuda", "sycl"}));
+    parser.add_option("--workload", args.workload)->required()
+        ->check(CLI::IsMember({"mc", "cg", "dcs", "spectral", "spmv", "stencil"}));
+    parser.add_option("--seed", args.seed, "Unsigned 64-bit Philox seed.")
+        ->check(CLI::NonNegativeNumber)->capture_default_str();
 
-    parser.add_option(
-        "--workload", args.workload,
-        "Numerical method to calculate: "
-        "Monte Carlo, Conjugate Gradient, Direct Coulomb Simulation, "
-        "Spectral, Sparse Matrix Vector, Stencil."
-    )
-    ->required()
-    ->check(CLI::IsMember({"mc", "cg", "dcs", "spectral", "spmv", "stencil"}));
+    parser.add_option("--N", args.N, "CG problem size.")->check(CLI::PositiveNumber)->capture_default_str();
+    parser.add_option("--maxiter", args.maxiter, "CG iteration limit.")
+        ->check(CLI::PositiveNumber)->capture_default_str();
+    parser.add_option("--tol", args.tol, "CG relative tolerance.")->capture_default_str();
 
-    parser.add_option("--seed", args.seed)->check(CLI::NonNegativeNumber);
-    parser.add_option("--slab-width", args.domain);
-    parser.add_option("--p-scatter", args.p_scatter);
-    parser.add_option("--sigma-t", args.sigma_t);
+    parser.add_option("--grid-size", args.grid_size, "Points per axis for DCS or heat.")
+        ->check(CLI::PositiveNumber);
+    parser.add_option("--t-final", args.t_final, "Heat simulation duration in minutes.")->capture_default_str();
 
-    // Workload specific arguments
-
-    // Conjugate Gradient
-    parser.add_option(
-        "--N", args.N,
-        "CG problem size N. Default is 100."
-    );
-
-    parser.add_option(
-        "--maxiter", args.maxiter,
-        "Maximum number of iterations for the Conjugate Gradient. "
-        "Default is 5,000."
-    );
-
-    parser.add_option(
-        "--tol", args.tol,
-        "Convergence tolerance for the Conjugate Gradient. Default is 1e-10."
-    );
-
-    // DCS and Monte Carlo
-    parser.add_option(
-        "--particle-count", args.particle_count,
-        "Amount of particles for DCS and MC. Default is 5,000."
-    );
-
-    // Heat Equation
-    parser.add_option(
-        "--grid-size", args.grid_size,
-        "Number of grid points along each spatial dimension needed to solve the Heat Equation."
-    );
-
-    parser.add_option(
-        "--iterations", args.iterations,
-        "Amount of iterations for Sparse Matrix-Vector Multiplication. "
-        "Default is 200."
-    );
+    parser.add_option("--particle-count", args.particle_count, "Number of particles for MC or DCS.")
+        ->check(CLI::PositiveNumber)->capture_default_str();
+    parser.add_option("--domain", args.domain, "MC slab width.")->capture_default_str();
+    parser.add_option("--sigma-t", args.sigma_t, "MC total cross section.")->capture_default_str();
+    parser.add_option("--p-scatter", args.p_scatter, "MC scattering probability.")->capture_default_str();
 
     try {
         parser.parse(argc, argv);
+        auto positive = [](const char* option, double value) {
+            if (!std::isfinite(value) || value <= 0)
+                throw CLI::ValidationError(option, "must be finite and positive");
+        };
+        positive("--tol", args.tol);
+        positive("--t-final", args.t_final);
+        positive("--domain", args.domain);
+        positive("--sigma-t", args.sigma_t);
+
+        if (!(args.p_scatter >= 0 && args.p_scatter <= 1))
+            throw CLI::ValidationError("--p-scatter", "must be between 0 and 1");
+        if ((args.workload == "dcs" || args.workload == "stencil" || args.workload == "spmv") && args.grid_size < 2)
+            throw CLI::ValidationError("--grid-size", "must be at least 2");
     } catch (const CLI::ParseError &e) {
         std::exit(parser.exit(e));
     }
-
-    if (args.workload == "dcs" || args.workload == "spectral" || args.workload == "stencil") {
-        if (args.grid_size <= 0) {
-            throw std::runtime_error("Grid size must be a positive integer");
-        }
-    }
-
-    if (!args.particle_count || !std::isfinite(args.domain) || args.domain <= 0 ||
-        !std::isfinite(args.sigma_t) || args.sigma_t <= 0 ||
-        !(args.p_scatter >= 0 && args.p_scatter <= 1))
-        throw std::runtime_error("Invalid particle count or slab parameters");
     return args;
 }
 

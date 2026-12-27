@@ -88,24 +88,26 @@ void switch_pointers(double *&a, double *&b) {
 
 /*
  * Defines inital values for numerical methods which solve the heat equation.
- * Assumes x0 = y0 = z0.
+ * Assumes x0 = y0 = z0 and equal grid spacing dx = dy = dz.
 
  * Returns the initial condition u0 stored on the device, spacing Δx, and the number of steps.
 */
-HeatParams init_heat_equation(int grid_size, bool stability=true) {
+HeatParams init_heat_equation(ParsedArgs args, bool stability=true) {
     HeatParams params;
     
-    double A = 100.0;
-    double sigma_initial = 0.2;
+    double A = 100.0;                       // Peak temperature (°C)
+    double sigma_initial = 0.2;             // Initial width (metres)
 
-    double x0 = 0.5;
-    double Lx = 1.0;
+    double x0 = 0.5;                        // Center
+    double Lx = 1.0;                        // Domain limit (metres)
 
-    double dx = Lx / (grid_size-1);
-    int t = round(60 * 5); //args.tfinal
-    double num_steps = round(t / DT);
+    double dx = Lx / (args.grid_size-1);    // Grid spacing
+    double steps = 60.0 * args.t_final / DT;
+    if (!(steps >= 0.5 && steps < 0x1.0p31 - 0.5))
+        throw std::invalid_argument("--t-final must yield between 1 and 2147483647 time steps");
 
-    printf("Simulation duration: %d seconds\n\n", t);
+    const int num_steps = static_cast<int>(steps + 0.5);
+    printf("Simulation duration: %g min (%d steps)\n\n", t_final, num_steps);
 
     // Stability
     double r = ALPHA * DT / (dx*dx);
@@ -229,7 +231,7 @@ double cuda_spectral(const ParsedArgs &args) { //* DONE
         int batch = n*n;
         int elementCount = n*n*n; 
         
-        HeatParams params = init_heat_equation(n);
+        HeatParams params = init_heat_equation(args);
         
         // FFT init
         cufftHandle planR2C, planC2R;
@@ -307,7 +309,7 @@ double cuda_spmv(const ParsedArgs &args) {
         int N = n*n*n; 
         int nnz = N + 6*n*n*(n-1);
 
-        HeatParams params = init_heat_equation(n);
+        HeatParams params = init_heat_equation(args);
         
         // CSR Init
         int *d_csrCount, *d_csrRowOffsets, *d_csrColInd;
@@ -417,7 +419,7 @@ double cuda_stencil(const ParsedArgs &args) {
     
     nvtxRangePushA("CUDA-Stencil: Value Init");
         int elementCount = args.grid_size*args.grid_size*args.grid_size;
-        HeatParams params = init_heat_equation(args.grid_size);
+        HeatParams params = init_heat_equation(args);
 
         double coeff = ALPHA * DT / (params.dx*params.dx);
         dim3 blocks = GET_3D_BLOCKS(args.grid_size);

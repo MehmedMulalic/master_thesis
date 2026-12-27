@@ -67,22 +67,24 @@ def get_blocks(N):
 def init_heat_equation(args, stability=True) -> tuple[DeviceNDArray, float, int]:
     """
     Defines inital values for numerical methods which solve the heat equation.
-    Assumes x0 = y0 = z0.
+    Assumes x0 = y0 = z0 and equal grid spacing dx = dy = dz.
 
     Returns the initial condition u0 stored on the device, spacing Δx, and the number of steps.
     """
     A = 100.0                       # Peak temperature (°C)
-    sigma_initial = 0.2             # Initial width (m)
+    sigma_initial = 0.2             # Initial width (metres)
 
     x0 = 0.5                        # Center
     Lx = Ly = Lz = 1.0              # Domain limit (metres)
     nx = ny = nz = args.grid_size
 
-    dx = Lx / (nx - 1)              # x spacing (we assume dx=dy=dz in this case)
-    t = round(60 * args.t_final)    # Final time step (s)
-    num_steps = round(t / DT)
+    dx = Lx / (nx - 1)              # Grid spacing
+    steps = 60.0 * args.t_final / DT
+    if not 0.5 <= steps < 2**31 - 0.5:
+        raise ValueError("--t-final must yield between 1 and 2147483647 time steps")
 
-    print(f"Simulation duration : {t} seconds\n")
+    num_steps = int(steps + 0.5)
+    print(f"Simulation duration: {args.t_final} min ({num_steps} steps)\n")
 
     # Stability
     r = ALPHA * DT / dx**2
@@ -196,7 +198,7 @@ def numba_conjugate_gradient(args, kernel_start_event):
     print("")
     print(f"Problem size N           :    {args.N:>10,}")
     print(f"Maximum iteration count  :    {args.maxiter:>10,}")
-    print(f"Problem tolerance        :    {args.tol:>10f}\n")
+    print(f"Problem tolerance        :    {args.tol:>10g}\n")
 
     def cg(A, b, rtol=1e-10, atol=0., maxiter=200):
         b_squared = nu.dot(b, b)
