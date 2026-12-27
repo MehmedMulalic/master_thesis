@@ -100,9 +100,7 @@ def cupy_monte_carlo(args, kernel_start_event):
     with nvtx.annotate("CuPy-MC: Warm-Up Kernel"):
         _ = kernel()
 
-    start = cp.cuda.Event()
-    end = cp.cuda.Event()
-
+    start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()
     start.record()
 
@@ -154,9 +152,7 @@ def cupy_conjugate_gradient(args, kernel_start_event):
     with nvtx.annotate("CuPy-CG: Warm-Up Kernel"):
         _ = cg(A, b, rtol=args.tol, maxiter=1)
 
-    start = cp.cuda.Event()
-    end = cp.cuda.Event()
-
+    start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()
     start.record()
 
@@ -206,7 +202,7 @@ def cupy_dcs(args, kernel_start_event): #! 64 bit
 
         tpb = 256
         bpg = (n + tpb - 1) // tpb
-        fill((bpg,), (tpb,), (d_atoms, np.uint64(n), np.uint64(grid_size), np.uint64(seed & 0xFFFFFFFF), np.uint64(seed >> 32)))
+        fill((bpg,), (tpb,), (d_atoms, np.uint64(n), np.uint64(grid_size), np.uint64(seed), np.uint64(0)))
 
         return d_atoms
 
@@ -246,9 +242,7 @@ def cupy_dcs(args, kernel_start_event): #! 64 bit
     with nvtx.annotate("CuPy-DCS: Warm-Up Kernel"):
         _ = kernel(d_atoms)
     
-    start = cp.cuda.Event()
-    end = cp.cuda.Event()
-
+    start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()
     start.record()
 
@@ -312,9 +306,7 @@ def cupy_spectral(args, kernel_start_event):
     with nvtx.annotate("CuPy-Spectral: Warm-Up Kernel"):
         _ = kernel(u0, k_squared, 1, ALPHA, DT)
 
-    start = cp.cuda.Event()
-    end = cp.cuda.Event()
-
+    start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()
     start.record()
 
@@ -383,9 +375,7 @@ def cupy_spmv(args, kernel_start_event):
     with nvtx.annotate("CuPy-SpMV: Warm-Up Kernel"):
         _ = kernel(u0, M, 1)
 
-    start = cp.cuda.Event()
-    end = cp.cuda.Event()
-
+    start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()
     start.record()
 
@@ -452,9 +442,7 @@ def cupy_stencil(args, kernel_start_event):
     with nvtx.annotate("CuPy-Stencil: Warm-Up Kernel"):
         _ = kernel(u0.copy(), kernel_array, 1, ALPHA, DT)
 
-    start = cp.cuda.Event()
-    end = cp.cuda.Event()
-
+    start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()
     start.record()
 

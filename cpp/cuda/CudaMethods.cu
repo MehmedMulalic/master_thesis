@@ -188,14 +188,11 @@ double cuda_dcs(const ParsedArgs &args) {
         int atom_blocks = GET_BLOCKS(args.particle_count);
         int result_blocks = GET_BLOCKS(result_size);
 
-        uint32_t k0 = args.seed & 0xFFFFFFFF;
-        uint32_t k1 = args.seed >> 32;
-
         double *d_atoms, *d_results;
         CHECK_CUDA(cudaMalloc(&d_atoms,   sizeof(double) * 4 * args.particle_count));
         CHECK_CUDA(cudaMalloc(&d_results, sizeof(double) * result_size));
 
-        fill_atoms<<<atom_blocks, TPB>>>(d_atoms, args.particle_count, args.grid_size, k0, k1);
+        fill_atoms<<<atom_blocks, TPB>>>(d_atoms, args.particle_count, args.grid_size, args.seed, 0);
         CHECK_CUDA_KERNEL();
     nvtxRangePop();
 
