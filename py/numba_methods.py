@@ -101,64 +101,79 @@ def init_heat_equation(args, stability=True) -> tuple[DeviceNDArray, float, int]
 
     return u0, dx, num_steps
 
-#TODO: this needs to be changed; too simple
+
 def numba_monte_carlo(args, kernel_start_event):
     """
-    Monte Carlo integration of the Gaussian integral.
-    The theoretical value should converge to pi ** (d / 2) as N approaches infinity.
-
-    1. Draw samples
-    2. Normalization
-    3. Evaluate f(x_i)
-    4. MC estimator through the following steps:
-        - atomic reduction of the sum of f(x_i),
-        - D2H transfer of the sum
-        - dividing by N on the host to get the mean
+    Monte Carlo
     """
-    from numba.cuda.random import (
-        create_xoroshiro128p_states,
-        xoroshiro128p_uniform_float32
-    )
 
+    print()
+    
     @cuda.jit
-    def kernel(rng_states, bound, N, total):
-        idx = cuda.grid(1) # type: ignore
-        acc = 0.0
-        for _ in range(tid, N, cuda.gridsize(1)):
-            sq = 0.0
-            for _ in range(d):
-                # Bound from [-bound, bound)
-                # defined as x * (up - lb) + lb
-                x = xoroshiro128p_uniform_float32(rng_states, tid)
-                x = x * (2 * bound) - bound
-                sq += x * x
+    def kernel(tally, steps, n, width, scatter, sigma_t, seed):
+        tid = cuda.grid(1) # type: ignore
+        stride = cuda.gridDim.x * cuda.blockDim.x
+        n_transmission = n_reflection = n_absorption = num_steps = 0 # fission is excluded
 
-            acc += math.exp(-sq)
-        cuda.atomic.add(total, 0, acc)
+        while tid < n:
+            x, mu = 0.0, 1.0
+            collision = 0
 
-    rng_states = create_xoroshiro128p_states(BPG*TPB, seed=42)
-    f_vals_sum = cuda.to_device(np.zeros(1, dtype=np.float32))
+            while True:
+                a, b, c, _ = philox4x64_10(tid, collision, 0, 0, seed)
 
-    # Warm up
-    kernel[BPG, TPB](rng_states, args.bound, args.N, f_vals_sum)
-    f_vals_sum = cuda.to_device(np.zeros(1, dtype=np.float32))
+                # Free flight
+                s = (-math.log(1.0 - uniform64(a)) / sigma_t)
+                x += mu * s
+                num_steps += 1
 
-    start = cuda.event()
-    end = cuda.event()
+                # Particle transmitted or reflected?
+                if x >= width:
+                    n_transmission =+ 1
+                    break
+                elif x < 0.0:
+                    n_reflection += 1
+                    break
 
+                # Particle absorbed or scattered?
+                elif uniform64(b) >= scatter:
+                    n_absorption += 1
+                    break
+
+                mu = 2.0 * uniform64(c) - 1.0
+                collision += 1
+            tid += stride
+                
+        cuda.atomic.add(tally, 0, n_transmission)
+        cuda.atomic.add(tally, 1, n_reflection)
+        cuda.atomic.add(tally, 2, n_absorption)
+        cuda.atomic.add(steps, 0, num_steps)
+
+    n = args.particle_count
+    zeros = np.zeros(4, dtype=np.uint64)
+    tally = cuda.to_device(zeros)
+    steps = cuda.to_device(0)
+    params = tally, steps, n, args.slab_width, args.p_scatter, args.sigma_t, np.uint64(args.seed)
+    blocks = get_blocks(n)
+
+    with nvtx.annotate("Numba-MC: Warm-Up Kernel"):
+        kernel[blocks, TPB](*params)
+    tally.copy_to_device(zeros)
+
+    start, end = cuda.event(), cuda.event()    
     kernel_start_event.set()
     start.record()
 
-    kernel[BPG, TPB](rng_states, args.bound, args.N, f_vals_sum)
-    volume = (2 * args.bound) ** args.d
-    I_estimate = volume * f_vals_sum.copy_to_host() / args.N
+    with nvtx.annotate("Numba-MC: Main Kernel"):
+        kernel[blocks, TPB](*params)
 
     end.record()
     end.synchronize()
 
     elapsed = cuda.event_elapsed_time(start, end)
+    sum_total = tally.copy_to_host()
 
-    return elapsed, I_estimate
+    return elapsed, sum_total
 
 def numba_conjugate_gradient(args, kernel_start_event):
     """
