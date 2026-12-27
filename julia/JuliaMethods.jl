@@ -111,8 +111,77 @@ function fill_atoms!(atoms, grid_size, seed)
 
     return nothing
 end
+
+function neutron!(tally, steps, n, domain, scatter, sigma_t, seed)
+    tid = UInt64((blockIdx().x - 1)*blockDim().x + threadIdx().x - 1)
+    stride = UInt64(gridDim().x * blockDim().x)
+
+    n_transmission = n_reflection = n_absorption = num_steps = 0 # fission is excluded
+
+    while tid < n
+
+    x, mu = 0.0, 1.0
+    collision = 0
+    
+    while true
+        a, b, c, d = philox4x64_10(tid, collision, 0, 0, seed)
+
+        # Free flight
+        s = -log(1.0 - uniform64(a)) / sigma_t
+        x += mu * s
+        num_steps += 1
+
+        # Particle transmitted or reflected?
+        if x >= domain
+            n_transmission += 1
+            break
+        elseif x < 0.0
+            n_reflection += 1
+            break
+        
+        # Particle absorbed or scattered?
+        elseif uniform64(b) >= scatter
+            n_absorption += 1
+            break
+        end
+
+        mu = 2.0*uniform64(c) - 1.0
+        collision += 1
+    end
+    CUDA.@atomic tally[1] += n_transmission
+    CUDA.@atomic tally[2] += n_reflection
+    CUDA.@atomic tally[3] += n_absorption
+    CUDA.@atomic steps += num_steps
+    
     return nothing
 end
+
+function julia_monte_carlo(args)
+    """
+
+    """
+
+    @printf()
+    
+    n = args["particle-count"]
+    d_tally = CUDA.zeros(UInt64, 3)
+    d_steps = CUDA.zeros(Uint64, 1)
+    params = (d_tally, d_steps, n, args["slab-width"], args["p-scatter"], args["sigma-t"], args["seed"])
+
+    NVTX.@range "Julia-MC: Warm-Up Kernel" begin
+        CUDA.@sync @cuda threads=TPB blocks=cld(n, 256) neutron!(params...)
+    end
+    fill!(d_tally, UInt64(0))
+
+    NVTX.@range "Julia-MC: Main Kernel" begin
+        CUDA.@sync @cuda threads=TPB blocks=cld(n, 256) neutron!(params...)
+    end
+
+    t, r, a = Array(d_tally)
+    steps = Array(d_steps)
+    (t + r + a == n && steps >= n) || error("Invalid slab tallies")
+    println("transmitted=$t reflected=$r absorbed=$a steps=$steps")
+    return t / n
 end
 
 """
