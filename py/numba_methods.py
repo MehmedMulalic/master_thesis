@@ -245,16 +245,14 @@ def numba_conjugate_gradient(args, kernel_start_event):
     grid = np.linspace(0.0, 1.0, args.N + 2)[1:-1]
     b = np.sin(np.pi * grid)
 
-    with nvtx.annotate("CG: Warm-Up Kernel"):
+    with nvtx.annotate("Numba-CG: Warm-Up Kernel"):
         _ = cg(A, b, rtol=args.tol, maxiter=1)
 
-    start = cuda.event()
-    end = cuda.event()
-
+    start, end = cuda.event(), cuda.event()
     kernel_start_event.set()
     start.record()
 
-    with nvtx.annotate("CG: Main Kernel"):
+    with nvtx.annotate("Numba-CG: Main Kernel"):
         u = cg(A, b, rtol=args.tol, maxiter=args.maxiter)
     
     end.record()
@@ -311,22 +309,18 @@ def numba_dcs(args, kernel_start_event):
     with nvtx.annotate("Numba-DCS: Value Init"):
         d_atoms = cuda.device_array((args.particle_count, 4))
         d_output = cuda.device_array(args.grid_size**3)
-        
-        blocks_fill = get_blocks(args.particle_count)
-        fill_atoms[blocks_fill, TPB](d_atoms, args.particle_count, args.grid_size, np.uint64(args.seed))
+        blocks = get_blocks(args.grid_size**3)
+        fill_atoms[get_blocks(args.particle_count), TPB](d_atoms, args.particle_count, args.grid_size, np.uint64(args.seed))
 
     with nvtx.annotate("Numba-DCS: Warm-Up Kernel"):
-        blocks_kernel = get_blocks(args.grid_size**3)
-        kernel[blocks_kernel, TPB](d_atoms, d_output, args.particle_count, args.grid_size, K_E)
+        kernel[blocks, TPB](d_atoms, d_output, args.particle_count, args.grid_size, K_E)
 
-    start = cuda.event()
-    end = cuda.event()
-
+    start, end = cuda.event(), cuda.event()
     kernel_start_event.set()
     start.record()
 
     with nvtx.annotate("Numba-DCS: Main Kernel"):
-        kernel[blocks_kernel, TPB](d_atoms, d_output, args.particle_count, args.grid_size, K_E)
+        kernel[blocks, TPB](d_atoms, d_output, args.particle_count, args.grid_size, K_E)
 
     end.record()
     end.synchronize()
@@ -402,9 +396,7 @@ def numba_spectral(args, kernel_start_event): #* DONE
     with nvtx.annotate("Numba-Spectral: Warm-Up Kernel"):
         kernel(u0, k_squared, 1, bpg_3d)
 
-    start = cuda.event()
-    end = cuda.event()
-
+    start, end = cuda.event(), cuda.event()
     kernel_start_event.set()
     start.record()
 
@@ -534,16 +526,14 @@ def numba_spmv(args, kernel_start_event):
 
         blocks = get_blocks(a.size)
 
-    with nvtx.annotate("SpMV: Warm-Up Kernel"):
+    with nvtx.annotate("Numba-SpMV: Warm-Up Kernel"):
         kernel[blocks, TPB](d_values, d_colInd, d_rowOffset, a, b)
 
-    start = cuda.event()
-    end = cuda.event()
-
+    start, end = cuda.event(), cuda.event()
     kernel_start_event.set()
     start.record()
 
-    with nvtx.annotate("SpMV: Main Kernel"):
+    with nvtx.annotate("Numba-SpMV: Main Kernel"):
         for _ in range(num_steps):
             kernel[blocks, TPB](d_values, d_colInd, d_rowOffset, a, b)
             a, b = b, a
@@ -602,9 +592,7 @@ def numba_stencil(args, kernel_start_event):
     with nvtx.annotate("Numba-Stencil: Warm-Up Kernel"):
         kernel[bpg, TPB_3D](u, u_step, N, dx, ALPHA, DT)
 
-    start = cuda.event()
-    end = cuda.event()
-
+    start, end = cuda.event(), cuda.event()
     kernel_start_event.set()
     start.record()
 
