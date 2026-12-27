@@ -12,56 +12,12 @@ export julia_spectral, julia_spmv, julia_stencil
 const FloatTypeAlias = Float64
 const IntegerTypeAlias = Int32
 
+const TPB = 256
 const TPB_3D = (4, 8, 8)
 
 const K_E   = 8.987551786214e9    # https://en.wikipedia.org/wiki/Coulomb%27s_law
 const ALPHA = 1.6563e-4           # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 const DT    = 0.0003              # Time step (s)
-
-@inline function philox4x32_10(c0::UInt32, c1::UInt32, c2::UInt32, c3::UInt32,
-                               k0::UInt32, k1::UInt32)
-    M0 = UInt64(0xD2511F53)
-    M1 = UInt64(0xCD9E8D57)
-    W0 = UInt64(0x9E3779B9)
-    W1 = UInt64(0xBB67AE85)
-                               
-    for _ in 1:10
-        p0 = M0 * UInt64(c0)
-        p0 = M1 * UInt64(c2)
-
-        hi0 = (p0 >> 32) % UInt32; lo0 = p0 % UInt32
-        hi1 = (p1 >> 32) % UInt32; lo1 = p1 % Uint32
-
-        c0, c2 = hi1 ^ c1 ^ k0, hi0 ^ c3 ^ k1
-        c1, c3 = lo1, lo0
-
-        k0 += W0
-        k1 += W1
-    end
-
-    return c0, c1, c2, c3
-end
-
-function fill_atoms(n::UInt32, grid_size::UInt32, seed::Int64)
-    d_atoms = CuArray{TypeAlias}(undef, n, 4)
-    seed_lo = UInt32(seed & 0xFFFFFFFF)
-    seed_hi = UInt32(seed >> 32)
-    
-    idx = threadIdx().x + (blockIdx().x -1) * blockDim.x
-    if idx <= n
-        result = philox4x32_10(UInt32(idx-1), 0x00000000, 0x00000000, 0x00000000, seed_lo, seed_hi)
-        range = UInt64(grid_size) + 1 # [0, grid_size]
-
-        atoms[1, i] = (UInt64(result[1]) * range) >> 32
-        atoms[2, i] = (UInt64(result[2]) * range) >> 32
-        atoms[3, i] = (UInt64(result[3]) * range) >> 32
-
-        uniform = Float32(r[4] >> 8) * Float32(2^-24)
-        atoms[4, i] = 1.0f-5 * uniform - 5.0f-6 # [-5e-6, 5e-6]
-    end
-    
-    return d_atoms
-end
 
 """
 Defines inital values for numerical methods which solve the heat equation.
@@ -111,44 +67,52 @@ Returns the initial condition u0 stored on the device, spacing Δx, and the numb
     return u0, dx, num_steps
 end
 
-#TODO: this needs to be changed; too simple
-"""
-Monte Carlo integration of the Gaussian integral.
-The theoretical value should converge to pi ** (d / 2) as N approaches infinity.
+@inline function mul_high(a::UInt64, b::UInt64)
+    MASK = UInt64(0xFFFFFFFF)
+    al, ah = a & MASK, a >> 32
+    bl, bh = b & MASK, b >> 32
+    t = ah * bl + ((al * bl) >> 32)
+    return ah * bh + (t >> 32) + ((al * bh + (t & MASK)) >> 32)
+end
 
-1. Draw samples
-2. Normalization
-3. Evaluate f(x_i)
-4. MC estimator
-"""
-function julia_monte_carlo(args, seed::Int64=0)
-    @printf("\n")
-    @printf("Problem size N:    %d\n", args["N"])
-    @printf("Dimension d:       %d\n\n", args["d"])
-    
-    if seed != 0
-        CUDA.seed!(seed)
+@inline function philox4x64_10(c0::UInt64, c1::UInt64, c2::UInt64, c3::UInt64, seed::UInt64)
+    M0, M1 = 0xD2E7470EE14C6C93, 0xCA5A826395121157
+    W0, W1 = 0x9E3779B97F4A7C15, 0xBB67AE8584CAA73B
+    k0, k1 = UInt64(seed & 0xFFFFFFFF), UInt64(seed >> 32)
+
+    for _ in 1:10
+        c0 = mul_high(m1, c2) ⊻ c1 ⊻ k0
+        c1 = m1 * c2
+        c2 = mul_high(m0, c0) ⊻ c3 ⊻ k1
+        c3 = m0 * c0
+        k0 += W0
+        k1 += W1
     end
 
-    # Random array with bounds [-bound, bound),
-    # defined as lb + (up - lb) * A
-    X = -args["bound"] .+ (2*args["bound"]) .* CUDA.rand(TypeAlias, (args["N"], args["d"]))
-    sq_norms = sum(X.^2, dims=2)
-    f_vals = exp.(-sq_norms)
-    
-    volume = (2*args["bound"])^args["d"]
-    I_estimate = volume * mean(f_vals)
+    return c0, c1, c2, c3
+end
 
-    @NVTX.range "Julia-MC: Value Init" begin
-    end
-    
-    @NVTX.range "Julia-MC: Warm-Up Kernel" begin
+@inline uniform64(x) = FloatTypeAlias(x >> 11) * 2^-53
+
+function fill_atoms!(atoms, grid_size, seed)
+    tid = UInt64(blockIdx().x - 1) * UInt64(blockDim().x) + UInt64(threadIdx().x - 1)
+    tid >= size(atoms, 1) && return nothing
+
+    i = Int(tid) + 1
+    a, b, c, d = philox4x64_10(tid, 0, 0, 0, seed)
+    range = UInt64(grid_size + 1)
+
+    @inbounds begin
+        atoms[i, 1] = mul_high(a, range)
+        atoms[i, 2] = mul_high(b, range)
+        atoms[i, 3] = mul_high(c, range)
+        atoms[i, 4] = uniform64(d)*1e-5 - 5e-6
     end
 
-    @NVTX.range "Julia-MC: Main Kernel" begin
-    end
-    
-    return
+    return nothing
+end
+    return nothing
+end
 end
 
 """
@@ -219,54 +183,37 @@ function julia_dcs(args)
     @printf("\n")
     @printf("Grid size:              [%d, %d, %d]\n", args["grid-size"], args["grid-size"], args["grid-size"])
     @printf("Amount of particles:    %d\n\n", args["particle-count"])
+    
+    function kernel(atoms, grid_size; chunk=1<<16)
+        total = grid_size^3
+        result = CuArray{FloatTypeAlias}(undef, total)
 
-    function kernel(atoms; chunk::Int64=1 << 16)
-        nx = ny = nz = args["grid-size"]
-        total = nx * ny * nz
-
-        result = CuArray{TypeAlias}(undef, total)
-        pos = @view atoms[:, 1:3]
-        q = @view atoms[:, 4]
+        px, py, pz, charge = (reshape(view(atoms, :, j), 1, :) for j in 1:4)
 
         for start in 1:chunk:total
-            stop = min(start + chunk, total)
-            idx = CuArray{IntegerTypeAlias}(start:stop)
+            stop = min(start + chunk - 1, total)
+            idx = CuArray{IntegerTypeAlias}((start-1):(stop-1))
 
-            gx = Float32.(idx .% nx)
-            gy = Float32.((idx .// nx) % ny)
-            gz = Float32.(idx .// (nx * ny))
+            x = FloatTypeAlias.(idx .% grid_size)
+            y = FloatTypeAlias.((idx .÷ grid_size) .% grid_size)
+            z = FloatTypeAlias.(idx .÷ grid_size^2)
 
-            # Broadcasting: shape (chunk_size, 1) - shape (1, particle_count)
-            # shape (chunk_size, particle_count)
-            dx = reshape(gx, :, 1) .- reshape(pos, 1, :, 1)
-            dy = reshape(gy, :, 1) .- reshape(pos, 1, :, 2)
-            dz = reshape(gz, :, 1) .- reshape(pos, 1, :, 3)
-
-            r = sqrt.(dx.^2 .+ dy.^2 .+ dz.^2)
-            r = ifelse.(r .> 0, r, 1f0) # Avoid division by zero
-
-            contrib = ifelse.(
-                r .> 0,
-                reshape(q, 1, :) ./ r,
-                0f0
-            )
-            result[start:start + length(idx)] .= K_E .* vec(sum(contrib, dims=2))
+            r2 = (x .- px).^2 .+ (y .- py).^2 .+ (z .- pz).^2
+            contrib = ifelse.(r2 .> 0.0, charge ./ sqrt.(r2), 0.0)
+            result[start:stop] .= K_E .* vec(sum(contrib, dims=2))
         end
-        
-        return reshape(result, nz, ny, nx)
+
+        return result
     end
-    
-   
-    NVTX.@range "Julia-DCS: Value Init" begin
-        d_atoms = fill_atoms(args["particle-count"], args["grid-size"], 42)
-    end
+
+    d_atoms = CuArray{FloatTypeAlias}(undef, args["particle-count"], 4)
+    @cuda threads=TPB blocks=cld(args["particle-count"], 256) fill_atoms!(d_atoms, args["grid-size"], args["seed"])
 
     NVTX.@range "Julia-DCS: Warm-Up Kernel" begin
-        _ = kernel(d_atoms, result)
+        CUDA.@sync kernel(d_atoms, args["grid-size"])
     end
-
     NVTX.@range "Julia-DCS: Main Kernel" begin
-        d_q = kernel(d_atoms, result)
+        d_q = CUDA.@sync kernel(d_atoms, args["grid-size"])
     end
 
     return sum(d_q)
