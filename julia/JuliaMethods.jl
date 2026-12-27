@@ -115,44 +115,45 @@ end
 function neutron!(tally, steps, n, domain, scatter, sigma_t, seed)
     tid = UInt64((blockIdx().x - 1)*blockDim().x + threadIdx().x - 1)
     stride = UInt64(gridDim().x * blockDim().x)
-
-    n_transmission = n_reflection = n_absorption = num_steps = 0 # fission is excluded
+    n_transmission = n_reflection = n_absorption = num_steps = UInt64(0) # fission is excluded
 
     while tid < n
-
-    x, mu = 0.0, 1.0
-    collision = 0
-    
-    while true
-        a, b, c, d = philox4x64_10(tid, collision, 0, 0, seed)
-
-        # Free flight
-        s = -log(1.0 - uniform64(a)) / sigma_t
-        x += mu * s
-        num_steps += 1
-
-        # Particle transmitted or reflected?
-        if x >= domain
-            n_transmission += 1
-            break
-        elseif x < 0.0
-            n_reflection += 1
-            break
+        x, mu = 0.0, 1.0
+        collision = UInt64(0)
         
-        # Particle absorbed or scattered?
-        elseif uniform64(b) >= scatter
-            n_absorption += 1
-            break
+        while true
+            a, b, c, d = philox4x64_10(tid, collision, 0, 0, seed)
+
+            # Free flight
+            s = -log(1.0 - uniform64(a)) / sigma_t
+            x += mu * s
+            num_steps += 1
+
+            # Particle transmitted or reflected?
+            if x >= domain
+                n_transmission += 1
+                break
+            elseif x < 0.0
+                n_reflection += 1
+                break
+            
+            # Particle absorbed or scattered?
+            elseif uniform64(b) >= scatter
+                n_absorption += 1
+                break
+            end
+
+            mu = 2.0*uniform64(c) - 1.0
+            collision += 1
         end
 
-        mu = 2.0*uniform64(c) - 1.0
-        collision += 1
+        tid += stride
     end
+
     CUDA.@atomic tally[1] += n_transmission
     CUDA.@atomic tally[2] += n_reflection
     CUDA.@atomic tally[3] += n_absorption
     CUDA.@atomic steps += num_steps
-    
     return nothing
 end
 
