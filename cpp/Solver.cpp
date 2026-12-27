@@ -97,7 +97,7 @@ ParsedArgs parse_args(int argc, char** argv) {
 
         if (!(args.p_scatter >= 0 && args.p_scatter <= 1))
             throw CLI::ValidationError("--p-scatter", "must be between 0 and 1");
-        if ((args.workload == "dcs" || args.workload == "stencil" || args.workload == "spmv") && args.grid_size < 2)
+        if ((args.workload == "dcs" || args.workload == "stencil" || args.workload == "spmv" || args.workload == "spectral") && args.grid_size < 2)
             throw CLI::ValidationError("--grid-size", "must be at least 2");
     } catch (const CLI::ParseError &e) {
         std::exit(parser.exit(e));

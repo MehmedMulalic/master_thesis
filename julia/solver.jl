@@ -87,7 +87,7 @@ function parse_cli(argv=ARGS)
 
     args = parse_args(argv, s)
     workload = args["workload"]
-    if ((workload == "dcs" || workload == "stencil" || workload == "spmv") && args["grid_size"] < 2):
+    if workload in ("dcs", "stencil", "spmv", "spectral") && something(args["grid-size"], 0) < 2
         println(stderr, "--grid-size must be at least 2")
         exit(2)
     end
@@ -98,7 +98,7 @@ end
 CUDA.allowscalar(false)
 args = parse_cli()
 
-implementation = workload_map[args["workload"]]
+implementation = WORKLOAD_MAP[args["workload"]]
 println("Result: ", implementation(args))
 # warm up runs
 # CUDA.@sync implementation(args)

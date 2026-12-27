@@ -16,9 +16,7 @@ import math
 import nvtx
 import numba_utils as nu
 
-FLOAT_TYPE_ALIAS = np.float64
 INTEGER_TYPE_ALIAS = np.int64
-
 K_E    = 8.987551786214e9   # https://en.wikipedia.org/wiki/Coulomb%27s_law
 ALPHA  = 1.6563e-4          # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 DT     = 0.0003             # Time step (s)
@@ -113,14 +111,14 @@ def numba_monte_carlo(args, kernel_start_event):
     def kernel(tally, steps, n, width, scatter, sigma_t, seed):
         tid = cuda.grid(1) # type: ignore
         stride = cuda.gridDim.x * cuda.blockDim.x
-        n_transmission = n_reflection = n_absorption = num_steps = 0 # fission is excluded
+        n_transmission = n_reflection = n_absorption = num_steps = np.uint64(0) # fission is excluded
 
         while tid < n:
             x, mu = 0.0, 1.0
-            collision = 0
+            collision = np.uint64(0)
 
             while True:
-                a, b, c, _ = philox4x64_10(tid, collision, 0, 0, seed)
+                a, b, c, _ = philox4x64_10(np.uint64(tid), collision, 0, 0, seed)
 
                 # Free flight
                 s = (-math.log(1.0 - uniform64(a)) / sigma_t)
@@ -150,15 +148,16 @@ def numba_monte_carlo(args, kernel_start_event):
         cuda.atomic.add(steps, 0, num_steps)
 
     n = args.particle_count
-    zeros = np.zeros(4, dtype=np.uint64)
+    zeros = np.zeros(3, dtype=np.uint64)
     tally = cuda.to_device(zeros)
-    steps = cuda.to_device(0)
-    params = tally, steps, n, args.slab_width, args.p_scatter, args.sigma_t, np.uint64(args.seed)
+    steps = cuda.to_device(np.array(0, dtype=np.uint64))
+    params = tally, steps, n, args.domain, args.p_scatter, args.sigma_t, np.uint64(args.seed)
     blocks = get_blocks(n)
 
     with nvtx.annotate("Numba-MC: Warm-Up Kernel"):
         kernel[blocks, TPB](*params)
     tally.copy_to_device(zeros)
+    steps.copy_to_device(np.array(0, dtype=np.uint64))
 
     start, end = cuda.event(), cuda.event()    
     kernel_start_event.set()
@@ -200,7 +199,7 @@ def numba_conjugate_gradient(args, kernel_start_event):
     print(f"Maximum iteration count  :    {args.maxiter:>10,}")
     print(f"Problem tolerance        :    {args.tol:>10g}\n")
 
-    def cg(A, b, rtol=1e-10, atol=0., maxiter=200):
+    def cg(A, b, rtol=1e-10, atol=0., maxiter=200, warmup=False):
         b_squared = nu.dot(b, b)
         x = np.zeros_like(b)
 
@@ -209,26 +208,33 @@ def numba_conjugate_gradient(args, kernel_start_event):
 
         r_old = nu.dot(r, r)
 
-        for _ in range(maxiter):
-            # |r| <= max(rtol * |b|, atol) === |r|^2 <= max(rtol^2 * |b|^2, atol)
-            if r_old <= max(rtol**2 * b_squared, atol):
-                return x
+        # |r| <= max(rtol * |b|, atol) === |r|^2 <= max(rtol^2 * |b|^2, atol)
+        threshold = max(rtol**2 * b_squared, atol**2)
+        if r_old <= threshold:
+            return x
 
+        for _ in range(maxiter):
             Ap = nu.spmv(A, p)
-            alpha = r_old / nu.dot(p, Ap)
+            direction = nu.dot(p, Ap)
+            if not np.isfinite(direction) or direction <= 0:
+                raise ConvergenceException("Invalid CG search direction")
+            alpha = r_old / direction
 
             x = nu.axpy(alpha, p, x)
             r = nu.axpy(-alpha, Ap, r)
 
             r_new = nu.dot(r, r)
+            if r_new <= threshold:
+                return x
 
             beta = r_new / r_old
             p = nu.axpy(beta, p, r)
 
             r_old = r_new
 
-        raise ConvergenceException(f"ERROR: Convergence to tolerance not achieved. Squared tolerance achieved: {r_old}")
-
+        if warmup:
+            return x
+        raise ConvergenceException(f"CG did not converge after {maxiter} iterations")
 
     # Laplacian representation with spacing h
     # -d^2u/dx^2 = -u[i-1] + 2u[i] - u[i+1], thus off-diagonals are -1 and diagonals are 2
@@ -246,7 +252,7 @@ def numba_conjugate_gradient(args, kernel_start_event):
     b = np.sin(np.pi * grid)
 
     with nvtx.annotate("Numba-CG: Warm-Up Kernel"):
-        _ = cg(A, b, rtol=args.tol, maxiter=1)
+        _ = cg(A, b, rtol=args.tol, maxiter=1, warmup=True)
 
     start, end = cuda.event(), cuda.event()
     kernel_start_event.set()
@@ -259,9 +265,8 @@ def numba_conjugate_gradient(args, kernel_start_event):
     end.synchronize()
 
     residual = np.linalg.norm(b - A@u) / np.linalg.norm(b)
-    if residual > 1e-4:
-        print("")
-        print(f"Warning: Residual is {residual}, consider increasing maxiter or using float64")
+    if not np.isfinite(residual) or residual > args.tol:
+        raise ConvergenceException(f"CG relative residual {residual} exceeds tolerance {args.tol}")
 
     elapsed = cuda.event_elapsed_time(start, end)
     sum_total = cp.sum(cp.asarray(u)).item()
@@ -307,8 +312,8 @@ def numba_dcs(args, kernel_start_event):
 
 
     with nvtx.annotate("Numba-DCS: Value Init"):
-        d_atoms = cuda.device_array((args.particle_count, 4))
-        d_output = cuda.device_array(args.grid_size**3)
+        d_atoms = cuda.device_array((args.particle_count, 4), dtype=FLOAT_TYPE_ALIAS)
+        d_output = cuda.device_array(args.grid_size**3, dtype=FLOAT_TYPE_ALIAS)
         blocks = get_blocks(args.grid_size**3)
         fill_atoms[get_blocks(args.particle_count), TPB](d_atoms, args.particle_count, args.grid_size, np.uint64(args.seed))
 
@@ -366,7 +371,7 @@ def numba_spectral(args, kernel_start_event): #* DONE
 
     def kernel(u, k_squared, num_steps, bpg_3d):
         u_hat = dctn(u)
-        evolution_operator = cuda.device_array(k_squared.shape)
+        evolution_operator = cuda.device_array(k_squared.shape, dtype=FLOAT_TYPE_ALIAS)
         compute_evolution_operator[bpg_3d, TPB_3D](k_squared, evolution_operator, ALPHA, DT*num_steps)
 
         u_hat_flat = u_hat.ravel()
@@ -498,7 +503,7 @@ def numba_spmv(args, kernel_start_event):
         nnz = int(d_rowOffset[-1])
 
         d_colInd = cuda.device_array(nnz, dtype=INTEGER_TYPE_ALIAS)
-        d_values = cuda.device_array(nnz)
+        d_values = cuda.device_array(nnz, dtype=FLOAT_TYPE_ALIAS)
         fill_csr_kernel[blocks, TPB](n, d_rowOffset, d_colInd, d_values, coeff)
 
         return d_values, d_colInd, d_rowOffset

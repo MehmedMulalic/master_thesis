@@ -114,7 +114,7 @@ def calculate_bpg(
     return tuple(math.ceil(s / t) for s, t in zip(shape, tpb))
 
 def arange(stop):
-    d_out = cuda.device_array(stop)
+    d_out = cuda.device_array(stop, dtype=FLOAT_TYPE_ALIAS)
     bpg = calculate_bpg(stop, TPB)
     arange_kernel[bpg, TPB](stop, d_out)
 
@@ -123,7 +123,7 @@ def arange(stop):
 def axpy(a: float, x, y):
     x_out = cuda.to_device(x)
     y_out = cuda.to_device(y)
-    d_out = cuda.device_array(y.size)
+    d_out = cuda.device_array(y.size, dtype=FLOAT_TYPE_ALIAS)
     
     bpg = calculate_bpg(y.shape, TPB)
     axpy_kernel[bpg, TPB](a, x_out, y_out, d_out)
@@ -131,7 +131,7 @@ def axpy(a: float, x, y):
     return d_out.copy_to_host()
 
 def compute_k_squared(KX, KY, KZ, dx):
-    d_out = cuda.device_array(KX.shape)
+    d_out = cuda.device_array(KX.shape, dtype=FLOAT_TYPE_ALIAS)
     bpg = calculate_bpg(KX.shape, TPB_3D)
     compute_k_squared_kernel[bpg, TPB_3D](KX, KY, KZ, dx, d_out)
 
@@ -168,7 +168,7 @@ def dot(A, B):
 def fused_arange_scaled(N, scale):
     """Fused function which mimics `np.arange(N) * scale` on the GPU."""
     
-    d_out = cuda.device_array(N)
+    d_out = cuda.device_array(N, dtype=FLOAT_TYPE_ALIAS)
     bpg = calculate_bpg(N, TPB)
     fused_arange_scaled_kernel[bpg, TPB](N, scale, d_out)
     
@@ -177,7 +177,7 @@ def fused_arange_scaled(N, scale):
 def init_gaussian(X, Y, Z, A, x0, sigma_initial):
     """Defines the Gaussian initial condition u0. Assumes x0 = y0 = z0"""
     
-    u0 = cuda.device_array(X.shape)
+    u0 = cuda.device_array(X.shape, dtype=FLOAT_TYPE_ALIAS)
     bpg = calculate_bpg(X.shape, TPB_3D)
     init_gaussian_kernel[bpg, TPB_3D](X, Y, Z, u0, A, x0, sigma_initial)
 
@@ -191,7 +191,7 @@ def linspace(start, stop, num):
     alongside simplified functions for defining device-side data.
     """
 
-    d_out = cuda.device_array(num)
+    d_out = cuda.device_array(num, dtype=FLOAT_TYPE_ALIAS)
     bpg = calculate_bpg(num, TPB)
     linspace_kernel[bpg, TPB](start, stop, num, d_out)
     
@@ -199,9 +199,9 @@ def linspace(start, stop, num):
 
 def meshgrid_3d(x, y, z):
     output_shape = (x.size, y.size, z.size)
-    X_out = cuda.device_array(output_shape)
-    Y_out = cuda.device_array(output_shape)
-    Z_out = cuda.device_array(output_shape)
+    X_out = cuda.device_array(output_shape, dtype=FLOAT_TYPE_ALIAS)
+    Y_out = cuda.device_array(output_shape, dtype=FLOAT_TYPE_ALIAS)
+    Z_out = cuda.device_array(output_shape, dtype=FLOAT_TYPE_ALIAS)
 
     bpg = calculate_bpg(output_shape, TPB_3D)
     meshgrid_3d_kernel[bpg, TPB_3D](x, y, z, X_out, Y_out, Z_out)
