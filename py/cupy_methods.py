@@ -63,56 +63,110 @@ def _init_heat_equation(args, stability=True):
 
     return u0, dx, num_steps
 
-#TODO: This is too simple, needs to be changed. Maybe random walkers?
+def _philox(c0: cp.uint32, c1: cp.uint32, c2: cp.uint32, c3: cp.uint32, k0: cp.uint32, k1: cp.uint32):
+    MASK = np.uint64(0xFFFFFFFF)
+    M0 = np.uint64(0xD2511F53)
+    M1 = np.uint64(0xCD9E8D57)
+    W0 = 0x9E3779B9
+    W1 = 0xBB67AE85
+    
+    for _ in range(10):
+        p0 = c0.astype(cp.uint64) * M0
+        p1 = c2.astype(cp.uint64) * M1
+
+        hi0 = (p0 >> 32).astype(cp.uint32)
+        hi1 = (p1 >> 32).astype(cp.uint32)
+        lo0 = (p0 & MASK).astype(cp.uint32)
+        lo1 = (p1 & MASK).astype(cp.uint32)
+
+        c0, c1, c2, c3 = hi1 ^ c1 ^ k0, lo1, hi0 ^ c3 ^ k1, lo0
+        k0 += W0
+        k1 += W1
+
+    return c0, c1, c2, c3
+
+def _get_uniform(counter):
+    return ((counter >> 8) + 1) * 2.0**-24
+
 def cupy_monte_carlo(args, kernel_start_event):
     """
-    Monte Carlo integration of the Gaussian integral.
-    The theoretical value should converge to pi ** (d / 2) as N approaches infinity.
-
-    1. Draw samples
-    2. Normalization
-    3. Evaluate f(x_i)
-    4. MC estimator
+    
     """
+
+    N = args.particle_count
+    SIGMA_T = 1.0
+    BATCH = 1 << 26
+
+    assert N < (1 << 32) #TODO: add assertions in the rest of the code as well
 
     print("")
     print(f"Problem size N  :    {args.N:>10,}")
-    print(f"Dimension d     :    {args.d:>10,}\n")
 
-    #TODO: Change to Philox RNG
-    def kernel(seed=None):
-        if seed is None:
-            cp.random.seed()
-        else:
-            cp.random.seed(seed)
+    def kernel(particle_count, p_scatter, L, seed):
+        k0, k1 = args.seed & 0xFFFFFFFF, args.seed >> 32
 
-        X = cp.random.uniform(-args.bound, args.bound, size=(args.N, args.d), dtype=TYPE_ALIAS)
-        cp.square(X, out=X)
+        tally = cp.zeros(3)
+        steps = cp.zeros(1)
 
-        sq_norms = cp.sum(X, axis=1)
-        f_vals = cp.exp(-sq_norms)
+        for start in range(0, particle_count, BATCH):
+            chunk = min(BATCH, particle_count - start)
+            idx = cp.arange(start, start + chunk, dtype=cp.uint32)
+            x = cp.zeros(chunk)
+            mu = cp.ones(chunk)
+            collision = 0
 
-        volume = (2 * args.bound) ** args.d
-        I_estimate = volume * cp.mean(f_vals)
+            while idx.size > 0:
+                n = idx.size
+                r0, r1, r2, _ = _philox(idx, cp.full(n, collision), cp.zeros(n), cp.zeros(n), k0, k1)
 
-        return I_estimate
+                # Free flight
+                s = -cp.log(_get_uniform(r0)) / SIGMA_T
+                x += mu*s
+                steps += n
+
+                # Particle transmitted or reflected?
+                transmission = x >= L
+                reflection   = x < 0.0
+
+                # Particle transmitted or reflected?
+                out_of_bounds = transmission | reflection
+                absorption = ~out_of_bounds & (_get_uniform(r1) > p_scatter)
+                
+                tally[0] += transmission.sum()
+                tally[1] += reflection.sum()
+                tally[2] += absorption.sum()
+
+                alive = ~(out_of_bounds | absorption)
+                mu = (2.0*_get_uniform(r2) - 1.0)[alive]
+                x = x[alive]
+                idx = idx[alive]
+                collision += 1
+
+        return tally, steps
 
     with nvtx.annotate("CuPy-MC: Warm-Up Kernel"):
-        _ = kernel()
+        _ = kernel(args.particle_count, args.p_scatter, args.L, args.seed)
 
     start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()
     start.record()
 
     with nvtx.annotate("CuPy-MC: Main Kernel"):
-        I_estimate = kernel(42)
+        tally, steps = kernel(args.particle_count, args.p_scatter, args.L, args.seed)
 
     end.record()
     end.synchronize()
 
     elapsed = cp.cuda.get_elapsed_time(start, end)
+    h_tally, h_steps = tally.get(), steps.get()[0]
+    results = {
+        "transmitted"   : h_tally[0] / N,
+        "reflected"     : h_tally[1] / N,
+        "absorbed"      : h_tally[2] / N,
+        "steps"         : h_steps
+    }
 
-    return elapsed, I_estimate
+    return elapsed, results
 
 def cupy_conjugate_gradient(args, kernel_start_event):
     """
