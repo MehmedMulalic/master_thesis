@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <sstream>
 #include <cmath>
+#include <climits>
 
 // Performs sum reduction on the device and copies the result to the host.
 double get_sum(double *d_in, int n) {
@@ -36,7 +37,7 @@ double get_sum(double *d_in, int n) {
     CHECK_CUDA(cub::DeviceReduce::Sum(d_temp_storage, temp_storage_bytes, d_in, d_out, n));
 
     double result = 0.0;
-    cudaMemcpy(&result, d_out, sizeof(double), cudaMemcpyDeviceToHost);
+    CHECK_CUDA(cudaMemcpy(&result, d_out, sizeof(double), cudaMemcpyDeviceToHost));
     
     CHECK_CUDA(cudaFree(d_temp_storage));
     CHECK_CUDA(cudaFree(d_out));
@@ -86,13 +87,21 @@ void switch_pointers(double *&a, double *&b) {
     b = temp;
 }
 
+// Check if N^3 > INT_MAX === N^2 > INT_MAX/N
+inline int grid_count(uint32_t n) {
+    if (n < 2 || uint64_t(n) * n > INT_MAX / n)
+        throw std::invalid_argument("Grid size must be >= 2 and its cube must fit a signed 32-bit index");
+    return int(n * n * n);
+}
+
 /*
  * Defines inital values for numerical methods which solve the heat equation.
  * Assumes x0 = y0 = z0 and equal grid spacing dx = dy = dz.
 
  * Returns the initial condition u0 stored on the device, spacing Δx, and the number of steps.
 */
-HeatParams init_heat_equation(ParsedArgs args, bool stability=true) {
+HeatParams init_heat_equation(const ParsedArgs& args, bool stability=true) {
+    const int total = grid_count(args.grid_size);
     HeatParams params;
     
     double A = 100.0;                       // Peak temperature (°C)
@@ -107,7 +116,7 @@ HeatParams init_heat_equation(ParsedArgs args, bool stability=true) {
         throw std::invalid_argument("--t-final must yield between 1 and 2147483647 time steps");
 
     const int num_steps = static_cast<int>(steps + 0.5);
-    printf("Simulation duration: %g min (%d steps)\n\n", t_final, num_steps);
+    printf("Simulation duration: %g min (%d steps)\n\n", args.t_final, num_steps);
 
     // Stability
     double r = ALPHA * DT / (dx*dx);
@@ -118,9 +127,8 @@ HeatParams init_heat_equation(ParsedArgs args, bool stability=true) {
     }
 
     double *d_u0;
-    CHECK_CUDA(cudaMalloc(&d_u0, sizeof(double) * grid_size));
+    CHECK_CUDA(cudaMalloc(&d_u0, sizeof(double) * total));
 
-    int total = grid_size*grid_size*grid_size;
     int blocks = GET_BLOCKS(total);
 
     params.num_steps = num_steps;
@@ -128,7 +136,7 @@ HeatParams init_heat_equation(ParsedArgs args, bool stability=true) {
     params.d_u0 = d_u0;
     
     // Initial condition (Gaussian bump)
-    init_u0<<<blocks, TPB>>>(d_u0, Lx, grid_size, A, x0, sigma_initial);
+    init_u0<<<blocks, TPB>>>(d_u0, Lx, args.grid_size, A, x0, sigma_initial);
     CHECK_CUDA_KERNEL();
 
     return params;
@@ -185,7 +193,7 @@ double cuda_conjugate_gradient(const ParsedArgs &args) {
 
 double cuda_dcs(const ParsedArgs &args) {
     nvtxRangePushA("CUDA-DCS: Value Init");
-        uint32_t result_size = args.grid_size * args.grid_size * args.grid_size;
+        const int result_size = grid_count(args.grid_size);
 
         int atom_blocks = GET_BLOCKS(args.particle_count);
         int result_blocks = GET_BLOCKS(result_size);
@@ -210,8 +218,8 @@ double cuda_dcs(const ParsedArgs &args) {
     
     double result = get_sum(d_results, result_size);
     
-    cudaFree(d_atoms);
-    cudaFree(d_results);
+    CHECK_CUDA(cudaFree(d_atoms));
+    CHECK_CUDA(cudaFree(d_results));
 
     return result;
 }
@@ -222,38 +230,33 @@ double cuda_dcs(const ParsedArgs &args) {
 * nesto sto dodje vec uz cupy
 * oboje su generalno sitnice
 */
-double cuda_spectral(const ParsedArgs &args) { //* DONE
+double cuda_spectral(const ParsedArgs &args) {
 
     printf("\nGrid size:    [%d, %d, %d]\n\n", args.grid_size, args.grid_size, args.grid_size);
     
     nvtxRangePushA("CUDA-Spectral: Value Init");
-        int n = args.grid_size;
-        int batch = n*n;
-        int elementCount = n*n*n; 
-        
-        HeatParams params = init_heat_equation(args);
-        
+        HeatParams params = init_heat_equation(args, false);
+
+        const int n = args.grid_size, batch = n*n;
+        const int elementCount = grid_count(n);
+        const double coeff = 2.0 * ALPHA * DT * params.num_steps / (params.dx * params.dx);
+
         // FFT init
         cufftHandle planR2C, planC2R;
         CHECK_CUFFT(cufftPlan1d(&planR2C, n, CUFFT_D2Z, batch));
         CHECK_CUFFT(cufftPlan1d(&planC2R, n, CUFFT_Z2D, batch));
-        
-        cufftDoubleReal *d_orderedInput, *d_C;
+
+        cufftDoubleReal *d_orderedInput, *d_C; // C[k] represents the real part of the forward FFT
         CHECK_CUDA(cudaMalloc(&d_orderedInput, sizeof(cufftDoubleReal) * elementCount));
         CHECK_CUDA(cudaMalloc(&d_C,            sizeof(cufftDoubleReal) * elementCount));
-        
+
         cufftDoubleComplex *d_Y, *d_V;
         int fft_size = batch * ((n/2) + 1); // As per cuFFT's docs
         CHECK_CUDA(cudaMalloc(&d_Y, sizeof(cufftDoubleComplex) * fft_size));
         CHECK_CUDA(cudaMalloc(&d_V, sizeof(cufftDoubleComplex) * fft_size));
-        
-        int blocks = GET_BLOCKS(elementCount);
-        int blocks_fft = GET_BLOCKS(fft_size);
 
-        // //! DEBUG: occupancy test
-        // int minGridSize, blockSize;
-        // CHECK_CUDA(cudaOccupancyMaxPotentialBlockSize(&minGridSize, &blockSize, reordering_kernel, 0, 0));
-        // printf("%d, %d\n", minGridSize, blockSize);
+        const int blocks = GET_BLOCKS(elementCount);
+        const int blocks_fft = GET_BLOCKS(fft_size);
     nvtxRangePop();
         
     nvtxRangePushA("CUDA-Spectral: Warm-Up Kernel");
@@ -279,7 +282,7 @@ double cuda_spectral(const ParsedArgs &args) { //* DONE
 
     cudaDeviceSynchronize();
     double result = get_sum(params.d_u0, elementCount);
-    
+
     CHECK_CUFFT(cufftDestroy(planR2C));
     CHECK_CUFFT(cufftDestroy(planC2R));
     CHECK_CUDA(cudaFree(params.d_u0));
@@ -305,9 +308,11 @@ double cuda_spmv(const ParsedArgs &args) {
     printf("\nGrid size:    [%d, %d, %d]\n\n", args.grid_size, args.grid_size, args.grid_size);
 
     nvtxRangePushA("CUDA-SpMV: Value Init");
-        int n = args.grid_size;
-        int N = n*n*n; 
-        int nnz = N + 6*n*n*(n-1);
+        const int n = args.grid_size;
+        const int N = grid_count(n);
+        const int64_t entries = N + 6LL*n*n*(n-1);
+        if (entries > INT_MAX) throw std::invalid_argument("SpMV grid exceeds 32-bit CSR offsets");
+        const int nnz = static_cast<int>(entries);
 
         HeatParams params = init_heat_equation(args);
         
@@ -325,7 +330,7 @@ double cuda_spmv(const ParsedArgs &args) {
         CHECK_CUDA_KERNEL();
 
         thrust::exclusive_scan(thrust::device, d_csrCount, d_csrCount + N, d_csrRowOffsets);
-        cudaMemcpy(d_csrRowOffsets + N, &nnz, sizeof(int), cudaMemcpyHostToDevice);
+        CHECK_CUDA(cudaMemcpy(d_csrRowOffsets + N, &nnz, sizeof(int), cudaMemcpyHostToDevice));
 
         // M = I + (ALPHA * DT * L)
         double coeff = ALPHA * DT / (params.dx * params.dx);
@@ -418,7 +423,7 @@ double cuda_stencil(const ParsedArgs &args) {
     printf("\nGrid size:    [%d, %d, %d]\n\n", args.grid_size, args.grid_size, args.grid_size);
     
     nvtxRangePushA("CUDA-Stencil: Value Init");
-        int elementCount = args.grid_size*args.grid_size*args.grid_size;
+        const int elementCount = grid_count(args.grid_size);
         HeatParams params = init_heat_equation(args);
 
         double coeff = ALPHA * DT / (params.dx*params.dx);

@@ -286,14 +286,13 @@ __global__ void unreordering_kernel(const cufftDoubleReal* __restrict__ v,
  * SPARSE METHOD *
 */
 
-//! ijk should be kji
 __global__ void count_nnz_kernel(int n, int* d_count) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     int N = n*n*n;
     if (idx < N) {
-        int i = idx % n;
+        int k = idx % n;
         int j = (idx / n) % n;
-        int k = idx / (n*n);
+        int i = idx / (n*n);
 
         int count = 1;
         if (i > 0) count++;
