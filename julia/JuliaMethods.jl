@@ -66,7 +66,6 @@ Returns the initial condition u0 stored on the device, spacing Δx, and the numb
             (Z .- z0).^2
         ) ./ (2.0 * sigma_initial^2)
     )
-
     return u0, dx, num_steps
 end
 
@@ -88,29 +87,10 @@ end
         k0 += W0
         k1 += W1
     end
-
     return c0, c1, c2, c3
 end
 
 @inline uniform64(x) = FloatTypeAlias(x >> 11) * 0x1.0p-53
-
-function fill_atoms!(atoms, grid_size, seed)
-    tid = UInt64(blockIdx().x - 1) * UInt64(blockDim().x) + UInt64(threadIdx().x - 1)
-    tid >= size(atoms, 1) && return nothing
-
-    i = Int(tid) + 1
-    a, b, c, d = philox4x64_10(tid, UInt64(0), UInt64(0), UInt64(0), seed)
-    range = UInt64(grid_size + 1)
-
-    @inbounds begin
-        atoms[i, 1] = mul_high(a, range)
-        atoms[i, 2] = mul_high(b, range)
-        atoms[i, 3] = mul_high(c, range)
-        atoms[i, 4] = uniform64(d)*1e-5 - 5e-6
-    end
-
-    return nothing
-end
 
 function neutron!(tally, steps, n, domain, scatter, sigma_t, seed)
     tid = UInt64((blockIdx().x - 1)*blockDim().x + threadIdx().x - 1)
@@ -234,16 +214,17 @@ function julia_conjugate_gradient(args)
     residual = norm(d_b - d_A*u) / norm(d_b)
     isfinite(residual) && residual <= args["tol"] ||
         error("CG relative residual $residual exceeds tolerance $(args["tol"])")
+
     return sum(u)
 end
 
 """
 Implementation of the Direct Coulomb Summation.
-Due to a large 3D grid, batch processing is required with a default batch size of 65,536.
+Implements batched processing with a limit of 256MiB.
 Atoms are defined as an array [x, y, z, q] where x, y, z represent the position and q is the charge.
 
-The implementation uses a device-side Philox4x64-10 RNG with the supplied seed
-to generate deteministic atom positions and charges.
+The implementation uses a device-side Philox4x64-10 RNG
+to generate deterministic atom positions and charges.
 
 The algorithm is defined with the following steps:
 1. Sample random atom values
@@ -254,42 +235,76 @@ function julia_dcs(args)
     @printf("\n")
     @printf("Grid size:              [%d, %d, %d]\n", args["grid-size"], args["grid-size"], args["grid-size"])
     @printf("Amount of particles:    %d\n\n", args["particle-count"])
-    
-    function kernel(atoms, grid_size; chunk=1<<16)
-        total = grid_size^3
-        result = CuArray{FloatTypeAlias}(undef, total)
 
-        px, py, pz, charge = (reshape(view(atoms, :, j), 1, :) for j in 1:4)
+    function fill_atoms!(atoms, grid_size, seed)
+        tid = UInt64(blockIdx().x - 1) * UInt64(blockDim().x) + UInt64(threadIdx().x - 1)
+        tid >= size(atoms, 1) && return nothing
 
-        for start in 1:chunk:total
-            stop = min(start + chunk - 1, total)
-            idx = CuArray{IntegerTypeAlias}((start-1):(stop-1))
+        i = Int(tid) + 1
+        a, b, c, d = philox4x64_10(tid, UInt64(0), UInt64(0), UInt64(0), seed)
+        range = UInt64(grid_size + 1)
 
-            x = FloatTypeAlias.(idx .% grid_size)
-            y = FloatTypeAlias.((idx .÷ grid_size) .% grid_size)
-            z = FloatTypeAlias.(idx .÷ grid_size^2)
-
-            r2 = (x .- px).^2 .+ (y .- py).^2 .+ (z .- pz).^2
-            contrib = ifelse.(r2 .> 0.0, charge ./ sqrt.(r2), 0.0)
-            result[start:stop] .= K_E .* vec(sum(contrib, dims=2))
+        @inbounds begin
+            atoms[i, 1] = mul_high(a, range)
+            atoms[i, 2] = mul_high(b, range)
+            atoms[i, 3] = mul_high(c, range)
+            atoms[i, 4] = uniform64(d)*1e-5 - 5e-6
         end
-
-        return result
+        return nothing
     end
 
-    d_atoms = CuArray{FloatTypeAlias}(undef, args["particle-count"], 4)
-    @cuda threads=TPB blocks=cld(args["particle-count"], 256) fill_atoms!(d_atoms, args["grid-size"], args["seed"])
+    function kernel!(atoms, result, n)
+        # Limit the batch to 65,536 * 512 * 8B = 256 MiB
+        atom_chunk = min(size(atoms, 1), 1 << 16)
+        grid_chunk = min(1 << 16, (1 << 25) ÷ atom_chunk)
+
+        for start in 1:grid_chunk:length(result) # Grid loop
+            stop = min(start + grid_chunk - 1, length(result))
+            idx = CuArray{Int64}(undef, stop - start + 1)
+            idx .= (start - 1):(stop - 1)
+
+            x = FloatTypeAlias.(idx .% n)
+            y = FloatTypeAlias.((idx .÷ n) .% n)
+            z = FloatTypeAlias.(idx .÷ (n * n))
+            potential = CUDA.zeros(FloatTypeAlias, stop - start + 1)
+
+            for first in 1:atom_chunk:size(atoms, 1) # Atom loop
+                last = min(first + atom_chunk - 1, size(atoms, 1))
+                a = @view atoms[first:last, :]
+
+                # Broadcasting: (grid_chunk,) - (1, atom_chunk)
+                px, py, pz, q = (reshape(view(atoms, rows, j), 1, :) for j in 1:4)
+                r2 = (x .- px).^2 .+ (y .- py).^2 .+ (z .- pz).^2
+
+                r2 .= q ./ sqrt.(ifelse.(r2 .> 0.0, r2, Inf)) # Validity
+                potential .+= vec(sum(r2, dims=2))
+            end
+
+            result[start:stop] .= K_E .* potential
+        end
+        return nothing
+    end
+
+    n, particles = args["grid-size"], args["particle-count"]
+    total = Base.Checked.checked_mul(Base.Checked.checked_mul(n, n), n)
+
+    local U, d_atoms
+    NVTX.@range "Julia-DCS: Value Init" begin
+        U = CuArray{FloatTypeAlias}(undef, total)
+        d_atoms = CuArray{FloatTypeAlias}(undef, particles, 4)
+        @cuda threads=TPB blocks=cld(particles, TPB) fill_atoms!(d_atoms, n, args["seed"])
+    end
 
     NVTX.@range "Julia-DCS: Warm-Up Kernel" begin
-        CUDA.@sync kernel(d_atoms, args["grid-size"])
-    end
-    
-    local d_q
-    NVTX.@range "Julia-DCS: Main Kernel" begin
-        d_q = CUDA.@sync kernel(d_atoms, args["grid-size"])
+        CUDA.@sync kernel!(d_atoms, U, n)
     end
 
-    return sum(d_q)
+    NVTX.@range "Julia-DCS: Main Kernel" begin
+        elapsed = CUDA.@elapsed kernel!(d_atoms, U, n)
+        @printf("Runtime: %.3f ms\n", 1000 * elapsed)
+    end
+
+    return sum(U)
 end
 
 """
@@ -380,7 +395,6 @@ function julia_spmv(args)
             kron(kron(eye, D), eye) +
             kron(kron(eye, eye), D)
         ) / dx^2
-
         return L
     end
 
@@ -388,7 +402,6 @@ function julia_spmv(args)
         for _ in 1:num_steps
             u = M * u
         end
-
         return u
     end
     
@@ -478,11 +491,13 @@ function julia_stencil(args)
     end
 
     NVTX.@range "Julia-Stencil: Main Kernel" begin
-        for _ in 1:num_steps
-            @cuda threads=TPB_3D blocks=blocks stencil_kernel!(u, u_step, N, coeff)
-            u, u_step = u_step, u
+        elapsed = CUDA.@elapsed begin
+            for _ in 1:num_steps
+                @cuda threads=TPB_3D blocks=blocks stencil_kernel!(u, u_step, N, coeff)
+                u, u_step = u_step, u
+            end
         end
-        CUDA.synchronize()
+        @printf("Runtime: %.3f ms\n", 1000 * elapsed)
     end
     
     return sum(u)

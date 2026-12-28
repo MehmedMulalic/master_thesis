@@ -289,8 +289,7 @@ def numba_dcs(args, kernel_start_event):
     @cuda.jit
     def kernel(d_atoms, result, particle_count, grid_size, k_e):
         idx = cuda.grid(1) # type: ignore
-        total = grid_size**3
-        if idx >= total: return
+        if idx >= result.size: return
 
         gx = idx % grid_size
         gy = (idx // grid_size) % grid_size
@@ -319,6 +318,7 @@ def numba_dcs(args, kernel_start_event):
 
     with nvtx.annotate("Numba-DCS: Warm-Up Kernel"):
         kernel[blocks, TPB](d_atoms, d_output, args.particle_count, args.grid_size, K_E)
+        cuda.synchronize()
 
     start, end = cuda.event(), cuda.event()
     kernel_start_event.set()

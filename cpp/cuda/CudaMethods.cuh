@@ -343,29 +343,26 @@ __global__ void fill_csr_kernel(int n, double coeff, const int* d_rowOffsets, in
  * DCS METHOD *
 */
 
-__global__ void dcs_kernel(double *atoms, double *result, uint32_t particle_count, uint32_t grid_size) {
+__global__ void dcs_kernel(const double *atoms, double *result, uint32_t particle_count, uint32_t grid_size) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
-    int total = grid_size * grid_size * grid_size;
-    int stride = blockDim.x * gridDim.x;
+    const int total = grid_size * grid_size * grid_size;
+    if (idx >= total) return;
 
-    for (int i = idx; i < total; i += stride) {
-        double gx = (double)(i % grid_size);
-        double gy = (double)((i / grid_size) % grid_size);
-        double gz = (double)(i / (grid_size*grid_size));
+    double x = (double)(idx % grid_size);
+    double y = (double)((idx / grid_size) % grid_size);
+    double z = (double)(idx / (grid_size*grid_size));
+    double potential = 0.0;
 
-        double potential = 0.0;
-
-        for (int p = 0; p < particle_count; ++p) {
-            double dx = gx - atoms[4*p + 0];
-            double dy = gy - atoms[4*p + 1];
-            double dz = gz - atoms[4*p + 2];
+    for (size_t p = 0; p < particle_count; ++p) {
+        double dx = x - atoms[4*p + 0];
+        double dy = y - atoms[4*p + 1];
+        double dz = z - atoms[4*p + 2];
     
-            double r2 = dx*dx + dy*dy + dz*dz;
-            if (r2 > 0.0) potential += atoms[4*p + 3] * rsqrt(r2);
-        }
-
-        result[i] = K_E * potential;
+        double r2 = dx*dx + dy*dy + dz*dz;
+        if (r2 > 0.0) potential += atoms[4*p + 3] / sqrt(r2);
     }
+
+    result[idx] = K_E * potential;
 }
 
 __global__ void fill_atoms(double *atoms, uint64_t n, uint64_t grid_size, uint64_t k0, uint64_t k1) {

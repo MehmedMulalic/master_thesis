@@ -143,6 +143,7 @@ def cupy_monte_carlo(args, kernel_start_event):
 
     with nvtx.annotate("CuPy-MC: Warm-Up Kernel"):
         kernel()
+        cp.cuda.get_current_stream().synchronize()
 
     start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()
@@ -201,7 +202,8 @@ def cupy_conjugate_gradient(args, kernel_start_event):
         b = cp.sin(cp.pi * grid)
 
     with nvtx.annotate("CuPy-CG: Warm-Up Kernel"):
-        _ = cg(A, b, rtol=args.tol, maxiter=1)
+        cg(A, b, rtol=args.tol, maxiter=1)
+        cp.cuda.get_current_stream().synchronize()
 
     start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()
@@ -223,14 +225,14 @@ def cupy_conjugate_gradient(args, kernel_start_event):
 
     return elapsed, total_sum
 
-def cupy_dcs(args, kernel_start_event): #! 64 bit
+def cupy_dcs(args, kernel_start_event):
     """
     Implementation of the Direct Coulomb Summation.
-    Due to a large 3D grid, batch processing is required with a default batch size of 65,536.
+    Implements batched processing with a limit of 256MiB.
     Atoms are defined as an array [x, y, z, q] where x, y, z represent the position and q is the charge.
 
     The implementation uses a device-side Philox4x64-10 RNG
-    to generate deteministic atom positions and charges.
+    to generate deterministic atom positions and charges.
 
     The algorithm is defined with the following steps:
     1. Sample random atom values
@@ -254,54 +256,53 @@ def cupy_dcs(args, kernel_start_event): #! 64 bit
 
         return d_atoms
 
-    def kernel(atoms, chunk=1 << 16, k_e=K_E):
-        nx = ny = nz = args.grid_size
-        total = nx * ny * nz
-        
-        result = cp.empty(total, dtype=FLOAT_TYPE_ALIAS)
-        pos, q = atoms[:, :3], atoms[:, 3]
+    def kernel(atoms, result, n):
+        # Limit the batch to 65,536 * 512 * 8B = 256MiB
+        atom_chunk = min(len(atoms), 1 << 16)
+        grid_chunk = min(1 << 16, (1 << 25) // atom_chunk)
 
-        for start in range(0, total, chunk):
-            idx = cp.arange(start, min(start + chunk, total))
-            gx = (idx % nx).astype(FLOAT_TYPE_ALIAS)
-            gy = ((idx // nx) % ny).astype(FLOAT_TYPE_ALIAS)
-            gz = (idx // (nx * ny)).astype(FLOAT_TYPE_ALIAS)
+        for start in range(0, result.size, grid_chunk): # Grid loop
+            stop = min(start + grid_chunk, result.size)
+            idx = cp.arange(start, stop, dtype=cp.int64)
+            x = (idx % n).astype(FLOAT_TYPE_ALIAS)[:, None]
+            y = ((idx // n) % n).astype(FLOAT_TYPE_ALIAS)[:, None]
+            z = (idx // (n * n)).astype(FLOAT_TYPE_ALIAS)[:, None]
+            potential = cp.zeros(stop - start, dtype=FLOAT_TYPE_ALIAS)
 
-            # Broadcasting: shape (chunk_size, 1) - shape (1, particle_count)
-            # shape (chunk_size, particle_count)
-            dx = gx[:, None] - pos[None, :, 0]
-            dy = gy[:, None] - pos[None, :, 1]
-            dz = gz[:, None] - pos[None, :, 2]
-            r = cp.sqrt(dx*dx + dy*dy + dz*dz)
+            for first in range(0, len(atoms), atom_chunk):  # Atom loop
+                a = atoms[first:first + atom_chunk]
 
-            mask = r > 0
-            q_broadcast = cp.broadcast_to(q[None, :], r.shape)
+                # Broadcasting: (grid_chunk, 1) - (atom_chunk, )
+                px, py, pz, q = [a[:, i] for i in range(4)]
+                r2 = (x - px)**2 + (y - py)**2 + (z - pz)**2
 
-            contrib = cp.zeros_like(r, dtype=FLOAT_TYPE_ALIAS)
-            contrib[mask] = q_broadcast[mask] / r[mask]
+                cp.sqrt(r2, out=r2)
+                r2[r2 == 0.0] = cp.inf  # Validity
+                cp.divide(q, r2, out=r2)
+                potential += r2.sum(axis=1)
 
-            result[start:start + len(idx)] = k_e * contrib.sum(axis=1)
-
-        return result.reshape(nz, ny, nx)
+            result[start:stop] = K_E * potential
 
     with nvtx.annotate("CuPy-DCS: Value Init"):
+        U = cp.empty(args.grid_size**3, dtype=FLOAT_TYPE_ALIAS)
         d_atoms = make_atoms(args.particle_count, args.grid_size, args.seed)
 
     with nvtx.annotate("CuPy-DCS: Warm-Up Kernel"):
-        kernel(d_atoms)
-    
+        kernel(d_atoms, U, args.grid_size)
+        cp.cuda.get_current_stream().synchronize()
+
     start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()
     start.record()
 
     with nvtx.annotate("CuPy-DCS: Main Kernel"):
-        q = kernel(d_atoms)
+        kernel(d_atoms, U, args.grid_size)
 
     end.record()
     end.synchronize()
 
     elapsed = cp.cuda.get_elapsed_time(start, end)
-    sum_total = cp.sum(q).item()
+    sum_total = cp.sum(U).item()
 
     return elapsed, sum_total
 
@@ -352,7 +353,8 @@ def cupy_spectral(args, kernel_start_event):
         )
 
     with nvtx.annotate("CuPy-Spectral: Warm-Up Kernel"):
-        _ = kernel(u0, k_squared, 1, ALPHA, DT)
+        kernel(u0, k_squared, 1, ALPHA, DT)
+        cp.cuda.get_current_stream().synchronize()
 
     start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()
@@ -422,6 +424,7 @@ def cupy_spmv(args, kernel_start_event):
     
     with nvtx.annotate("CuPy-SpMV: Warm-Up Kernel"):
         kernel(u0, M, 1)
+        cp.cuda.get_current_stream().synchronize()
 
     start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()

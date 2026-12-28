@@ -212,13 +212,25 @@ double cuda_dcs(const ParsedArgs &args) {
         CHECK_CUDA(cudaDeviceSynchronize());
     nvtxRangePop();
 
+    cudaEvent_t start, end;
+    CHECK_CUDA(cudaEventCreate(&start));
+    CHECK_CUDA(cudaEventCreate(&end));
+
     nvtxRangePushA("CUDA-DCS: Main Kernel");
+        CHECK_CUDA(cudaEventRecord(start));
         dcs_kernel<<<result_blocks, TPB>>>(d_atoms, d_results, args.particle_count, args.grid_size);
         CHECK_CUDA_KERNEL();
+        CHECK_CUDA(cudaEventRecord(end));
+        CHECK_CUDA(cudaEventSynchronize(end));
     nvtxRangePop();
-    
+
+    float elapsed_ms;
+    CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start, end));
+    printf("Runtime: %.3f ms\n", elapsed_ms);
     double result = get_sum(d_results, result_size);
     
+    CHECK_CUDA(cudaEventDestroy(start));
+    CHECK_CUDA(cudaEventDestroy(end));
     CHECK_CUDA(cudaFree(d_atoms));
     CHECK_CUDA(cudaFree(d_results));
 
@@ -461,7 +473,6 @@ double cuda_stencil(const ParsedArgs &args) {
     float elapsed_ms;
     CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start, end));
     printf("Runtime: %.3f ms\n", elapsed_ms);
-    
     double result = get_sum(params.d_u0, elementCount);
     
     CHECK_CUDA(cudaEventDestroy(start));
