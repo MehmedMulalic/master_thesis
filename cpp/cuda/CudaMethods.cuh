@@ -59,12 +59,13 @@
 }
 
 #define GET_BLOCKS(size) (((size) + TPB - 1) / TPB)
-#define GET_3D_BLOCKS(grid_size)                                               \
-    dim3(                                                                      \
-        ((grid_size) + TPB - 1) / TPB,                                         \
-        ((grid_size) + TPB - 1) / TPB,                                         \
-        ((grid_size) + TPB - 1) / TPB                                          \
-    )
+
+inline dim3 get_3Dblocks(unsigned size) {
+    const dim3 block = TPB_3D;
+    return dim3((size + block.x - 1) / block.x,
+                (size + block.y - 1) / block.y,
+                (size + block.z - 1) / block.z);
+}
 
 #endif
 

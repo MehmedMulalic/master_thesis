@@ -567,7 +567,7 @@ def numba_stencil(args, kernel_start_event):
     print(f"Grid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]\n")
 
     @cuda.jit
-    def kernel(u, u_step, N, dx, alpha, dt):
+    def kernel(u, u_step, N, coeff):
         k, j, i = cuda.grid(3) # type: ignore
 
         if i >= N or j >= N or k >= N: return
@@ -583,19 +583,21 @@ def numba_stencil(args, kernel_start_event):
         center = u[i, j, k]
         laplacian = (u[ip, j, k] + u[im, j, k] +
                      u[i, jp, k] + u[i, jm, k] +
-                     u[i, j, kp] + u[i, j, km] - 6*center) / dx**2
+                     u[i, j, kp] + u[i, j, km] - 6.0 * center)
         
-        u_step[i, j, k] = u[i, j, k] + (alpha * dt * laplacian)
+        u_step[i, j, k] = center + coeff*laplacian
 
 
     with nvtx.annotate("Numba-Stencil: Value Init"):
         u, dx, num_steps = init_heat_equation(args)
-        N = u.shape[0] #? grid_size
+        N = u.shape[0]
+        coeff = ALPHA * DT / (dx**2)
         u_step = cuda.device_array(u.shape, dtype=u.dtype)
-        bpg = nu.calculate_bpg(u.shape, TPB_3D) #TODO: change with get_blocks
+        bpg = nu.calculate_bpg(u.shape, TPB_3D)
 
     with nvtx.annotate("Numba-Stencil: Warm-Up Kernel"):
-        kernel[bpg, TPB_3D](u, u_step, N, dx, ALPHA, DT)
+        kernel[bpg, TPB_3D](u, u_step, N, coeff)
+        cuda.synchronize()
 
     start, end = cuda.event(), cuda.event()
     kernel_start_event.set()
@@ -603,7 +605,7 @@ def numba_stencil(args, kernel_start_event):
 
     with nvtx.annotate("Numba-Stencil: Main Kernel"):
         for _ in range(num_steps):
-            kernel[bpg, TPB_3D](u, u_step, N, dx, ALPHA, DT)
+            kernel[bpg, TPB_3D](u, u_step, N, coeff)
             u, u_step = u_step, u
 
     end.record()

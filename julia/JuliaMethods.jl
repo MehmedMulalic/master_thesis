@@ -466,9 +466,9 @@ function julia_stencil(args)
 
     local u, u_step, N, blocks, coeff, num_steps
     NVTX.@range "Julia-Stencil: Value Init" begin
-        u0, dx, num_steps = init_heat_equation(args)
+        u, dx, num_steps = init_heat_equation(args)
         N = args["grid-size"]
-        u_step = similar(u0)
+        u_step = similar(u)
         coeff = ALPHA * DT / dx^2
         blocks = cld.(N, TPB_3D)
     end

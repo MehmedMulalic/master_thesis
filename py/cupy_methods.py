@@ -142,7 +142,7 @@ def cupy_monte_carlo(args, kernel_start_event):
         return tally, steps
 
     with nvtx.annotate("CuPy-MC: Warm-Up Kernel"):
-        _ = kernel(args.particle_count, args.p_scatter, args.domain, args.seed)
+        kernel()
 
     start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()
@@ -288,7 +288,7 @@ def cupy_dcs(args, kernel_start_event): #! 64 bit
         d_atoms = make_atoms(args.particle_count, args.grid_size, args.seed)
 
     with nvtx.annotate("CuPy-DCS: Warm-Up Kernel"):
-        _ = kernel(d_atoms)
+        kernel(d_atoms)
     
     start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()
@@ -421,7 +421,7 @@ def cupy_spmv(args, kernel_start_event):
         M = I + (ALPHA * DT * L)
     
     with nvtx.annotate("CuPy-SpMV: Warm-Up Kernel"):
-        _ = kernel(u0, M, 1)
+        kernel(u0, M, 1)
 
     start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()
@@ -455,7 +455,7 @@ def cupy_stencil(args, kernel_start_event):
     print("")
     print(f"Grid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]\n")
 
-    def init_laplacian_array(dx):
+    def init_laplacian_array():
         kernel_array = cp.zeros((3, 3, 3), dtype=FLOAT_TYPE_ALIAS)
 
         # Above, below (z-axis)
@@ -472,30 +472,33 @@ def cupy_stencil(args, kernel_start_event):
 
         # Center
         kernel_array[1, 1, 1] = -6.0
-        kernel_array /= dx**2
 
         return kernel_array
 
-    def kernel(u, kernel_array, num_steps, alpha, dt):
+    def kernel(u, kernel_array, laplacian, coeff, num_steps):
         for _ in range(num_steps):
-            laplacian = convolve(u, kernel_array)
-            u += alpha * dt * laplacian
+            convolve(u, kernel_array, output=laplacian, mode="reflect")
+            laplacian *= coeff
+            u += laplacian
 
         return u
 
     with nvtx.annotate("CuPy-Stencil: Value Init"):
         u0, dx, num_steps = _init_heat_equation(args)
-        kernel_array = init_laplacian_array(dx)
+        kernel_array = init_laplacian_array()
+        coeff = ALPHA * DT / (dx**2)
+        laplacian = cp.empty_like(u0)
 
     with nvtx.annotate("CuPy-Stencil: Warm-Up Kernel"):
-        _ = kernel(u0.copy(), kernel_array, 1, ALPHA, DT)
+        kernel(u0.copy(), kernel_array, laplacian, coeff, 1)
+        cp.cuda.get_current_stream().synchronize()
 
     start, end = cp.cuda.Event(), cp.cuda.Event()
     kernel_start_event.set()
     start.record()
 
     with nvtx.annotate("CuPy-Stencil: Main Kernel"):
-        u = kernel(u0, kernel_array, num_steps, ALPHA, DT)
+        u = kernel(u0, kernel_array, laplacian, coeff, num_steps)
 
     end.record()
     end.synchronize()

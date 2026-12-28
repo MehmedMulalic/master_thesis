@@ -209,6 +209,7 @@ double cuda_dcs(const ParsedArgs &args) {
     nvtxRangePushA("CUDA-DCS: Warm-Up Kernel");
         dcs_kernel<<<result_blocks, TPB>>>(d_atoms, d_results, args.particle_count, args.grid_size);
         CHECK_CUDA_KERNEL();
+        CHECK_CUDA(cudaDeviceSynchronize());
     nvtxRangePop();
 
     nvtxRangePushA("CUDA-DCS: Main Kernel");
@@ -378,6 +379,7 @@ double cuda_spmv(const ParsedArgs &args) {
             &alpha, matM, vecX, &beta, vecY, CUDA_R_64F,
             CUSPARSE_SPMV_ALG_DEFAULT, dBuffer
         ));
+        CHECK_CUDA(cudaDeviceSynchronize());
     nvtxRangePop();
 
     nvtxRangePushA("CUDA-SpMV: Main Kernel");
@@ -427,35 +429,45 @@ double cuda_stencil(const ParsedArgs &args) {
         HeatParams params = init_heat_equation(args);
 
         double coeff = ALPHA * DT / (params.dx*params.dx);
-        dim3 blocks = GET_3D_BLOCKS(args.grid_size);
+        dim3 blocks = get_3Dblocks(args.grid_size);
         
         double *dU_step;
         CHECK_CUDA(cudaMalloc(&dU_step, sizeof(double) * elementCount));
 
-        double *dU_warmup;
-        CHECK_CUDA(cudaMalloc(&dU_warmup, sizeof(double) * elementCount));
-        CHECK_CUDA(cudaMemcpy(dU_warmup, params.d_u0, sizeof(double) * elementCount, cudaMemcpyDeviceToDevice));
     nvtxRangePop();
         
     nvtxRangePushA("CUDA-Stencil: Warm-Up Kernel");
-        stencil_kernel<<<blocks, TPB_3D>>>(dU_warmup, dU_step, elementCount, coeff);
+        stencil_kernel<<<blocks, TPB_3D>>>(params.d_u0, dU_step, args.grid_size, coeff);
         CHECK_CUDA_KERNEL();
+        CHECK_CUDA(cudaDeviceSynchronize());
     nvtxRangePop();
 
+    cudaEvent_t start, end;
+    CHECK_CUDA(cudaEventCreate(&start));
+    CHECK_CUDA(cudaEventCreate(&end));
+
     nvtxRangePushA("CUDA-Stencil: Main Kernel");
+        CHECK_CUDA(cudaEventRecord(start));
         for (int step = 0; step < params.num_steps; ++step) {
-            stencil_kernel<<<blocks, TPB_3D>>>(params.d_u0, dU_step, elementCount, coeff);
+            stencil_kernel<<<blocks, TPB_3D>>>(params.d_u0, dU_step, args.grid_size, coeff);
             CHECK_CUDA_KERNEL();
 
             switch_pointers(params.d_u0, dU_step);
         }
+        CHECK_CUDA(cudaEventRecord(end));
+        CHECK_CUDA(cudaEventSynchronize(end));
     nvtxRangePop();
 
+    float elapsed_ms;
+    CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start, end));
+    printf("Runtime: %.3f ms\n", elapsed_ms);
+    
     double result = get_sum(params.d_u0, elementCount);
-
+    
+    CHECK_CUDA(cudaEventDestroy(start));
+    CHECK_CUDA(cudaEventDestroy(end));
     CHECK_CUDA(cudaFree(params.d_u0));
     CHECK_CUDA(cudaFree(dU_step));
-    CHECK_CUDA(cudaFree(dU_warmup));
 
     return result;
 }
