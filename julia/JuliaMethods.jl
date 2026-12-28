@@ -435,18 +435,18 @@ function julia_stencil(args)
     @printf("\nGrid size:    [%d, %d, %d]\n\n", args["grid-size"], args["grid-size"], args["grid-size"])
 
     function stencil_kernel!(u, u_step, N, coeff)
-        i = threadIdx.x + (blockIdx().x - 1)*blockDim().x
-        j = threadIdx.y + (blockIdx().y - 1)*blockDim().y
-        k = threadIdx.z + (blockIdx().z - 1)*blockDim().z
+        i = threadIdx().x + (blockIdx().x - 1)*blockDim().x
+        j = threadIdx().y + (blockIdx().y - 1)*blockDim().y
+        k = threadIdx().z + (blockIdx().z - 1)*blockDim().z
 
         if i <= N && j <= N && k <= N
             # Neumann BC
-            ip = (i < N-1) ? i+1 : i
-            jp = (j < N-1) ? j+1 : j
-            kp = (k < N-1) ? k+1 : k
-            im = (i > 0) ? i-1 : i
-            jm = (j > 0) ? j-1 : j
-            km = (k > 0) ? k-1 : k
+            ip = (i < N) ? i+1 : i
+            jp = (j < N) ? j+1 : j
+            kp = (k < N) ? k+1 : k
+            im = (i > 1) ? i-1 : i
+            jm = (j > 1) ? j-1 : j
+            km = (k > 1) ? k-1 : k
 
             @inbounds begin
                 center    = u[i, j, k]
@@ -462,8 +462,9 @@ function julia_stencil(args)
     end
 
 
+    local u, u_step, N, blocks, coeff, num_steps
     NVTX.@range "Julia-Stencil: Value Init" begin
-        u, dx, num_steps = init_heat_equation(args)
+        u0, dx, num_steps = init_heat_equation(args)
         N = args["grid-size"]
         u_step = similar(u0)
         coeff = ALPHA * DT / dx^2
@@ -471,7 +472,7 @@ function julia_stencil(args)
     end
 
     NVTX.@range "Julia-Stencil: Warm-Up Kernel" begin
-        @cuda threads=THREADS_3D blocks=blocks stencil_kernel!(u, u_step, N, coeff)
+        CUDA.@sync @cuda threads=TPB_3D blocks=blocks stencil_kernel!(u, u_step, N, coeff)
     end
 
     NVTX.@range "Julia-Stencil: Main Kernel" begin
@@ -479,9 +480,10 @@ function julia_stencil(args)
             @cuda threads=TPB_3D blocks=blocks stencil_kernel!(u, u_step, N, coeff)
             u, u_step = u_step, u
         end
+        CUDA.synchronize()
     end
     
-    return
+    return sum(u)
 end
 
 
