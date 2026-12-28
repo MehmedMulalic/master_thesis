@@ -1,10 +1,11 @@
 module JuliaMethods
 
 using LinearAlgebra, SparseArrays
-using NVTX, CUDA, CUDA.CUSPARSE
+using NVTX, CUDA, CUDA.cuSPARSE: CuSparseMatrixCSR
 using Statistics
 using Printf
 using FFTW, Krylov
+include("StabilityError.jl")
 
 export julia_monte_carlo, julia_conjugate_gradient, julia_dcs
 export julia_spectral, julia_spmv, julia_stencil
@@ -370,12 +371,12 @@ function julia_spmv(args)
         upper[1]   = 2.0
         
         D = spdiagm(-1 => lower, 0 => middle, 1 => upper)
-        I = sparse(I, n, n)
+        eye = sparse(1.0I, n, n)
 
         L = (
-            kron(kron(D, I), I) +
-            kron(kron(I, D), I) +
-            kron(kron(I, I), D)
+            kron(kron(D, eye), eye) +
+            kron(kron(eye, D), eye) +
+            kron(kron(eye, eye), D)
         ) / dx^2
 
         return L
@@ -390,29 +391,33 @@ function julia_spmv(args)
     end
     
     
+    local u0, num_steps, M, d_M, u
     NVTX.@range "Julia-SpMV: Value Init" begin
+        n = args["grid-size"]
+        7 * Int128(n)^3 - 6 * Int128(n)^2 < typemax(Int32) ||
+            throw(ArgumentError("SpMV grid exceeds 32-bit CSR offsets"))
+
         u0, dx, num_steps = init_heat_equation(args)
-        L = init_sparse_laplacian_array(args["grid-size"], dx)
+        L = init_sparse_laplacian_array(n, dx)
         N = length(u0)
 
-        u0 = vec(u)
-        I = sparse(I, N, N)
-        M = I + (ALPHA * DT * L)
+        u0 = vec(u0)
+        M = sparse(1.0I, N, N) + (ALPHA * DT * L)
     end
 
-    NVTX.@range "Julia-SpMV: H2D Communicatin" begin
-        d_M = CUDA.CuSparseArrayCSR{FloatTypeAlias}(M)
+    NVTX.@range "Julia-SpMV: H2D Communication" begin
+        d_M = CuSparseMatrixCSR(M)
     end
 
     NVTX.@range "Julia-SpMV: Warm-Up Kernel" begin
-        _ = kernel(u0, d_M, 1)
+        CUDA.@sync kernel(u0, d_M, 1)
     end
 
     NVTX.@range "Julia-SpMV: Main Kernel" begin
-        u = kernel(u0, d_M, num_steps)
+        u = CUDA.@sync kernel(u0, d_M, num_steps)
     end
 
-    return
+    return sum(u)
 end
 
 """
