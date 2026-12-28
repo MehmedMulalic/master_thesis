@@ -167,7 +167,7 @@ function julia_monte_carlo(args)
     n = args["particle-count"]
     d_tally = CUDA.zeros(UInt64, 3)
     d_steps = CUDA.zeros(UInt64, 1)
-    params = (d_tally, d_steps, n, args["slab-width"], args["p-scatter"], args["sigma-t"], args["seed"])
+    params = (d_tally, d_steps, n, args["domain"], args["p-scatter"], args["sigma-t"], args["seed"])
 
     NVTX.@range "Julia-MC: Warm-Up Kernel" begin
         CUDA.@sync @cuda threads=TPB blocks=cld(n, TPB) neutron!(params...)
@@ -204,6 +204,7 @@ function julia_conjugate_gradient(args)
 
     # Laplacian representation with spacing h
     # -d^2u/dx^2 = -u[i-1] + 2u[i] - u[i+1], thus off-diagonals are -1 and diagonals are 2
+    local d_A, d_b, u, stats
     NVTX.@range "Julia-CG: Value Init" begin
         h         = 1.0 / (args["N"] + 1)
         main_diag = fill(2.0, args["N"])
@@ -218,7 +219,7 @@ function julia_conjugate_gradient(args)
         grid = range(0.0, 1.0, length=args["N"]+2)[2:end-1]
         d_b = CuArray{FloatTypeAlias}(sin.(pi .* grid))
 
-        d_A = CUDA.CuSparseMatrixCSR{CGTypeAlias}(A)
+        d_A = CuSparseMatrixCSR(A)
     end
     
     NVTX.@range "Julia-CG: Warm-Up Kernel" begin
@@ -229,11 +230,10 @@ function julia_conjugate_gradient(args)
         u, stats = Krylov.cg(d_A, d_b; rtol=args["tol"], itmax=args["maxiter"])
     end
 
+    stats.solved || error("CG did not converge: $(stats.status)")
     residual = norm(d_b - d_A*u) / norm(d_b)
-    if residual > 1e-4
-        @printf("\nWarning: Residual is %f, consider increasing maxiter\n", residual)
-    end
-    
+    isfinite(residual) && residual <= args["tol"] ||
+        error("CG relative residual $residual exceeds tolerance $(args["tol"])")
     return sum(u)
 end
 
@@ -283,6 +283,8 @@ function julia_dcs(args)
     NVTX.@range "Julia-DCS: Warm-Up Kernel" begin
         CUDA.@sync kernel(d_atoms, args["grid-size"])
     end
+    
+    local d_q
     NVTX.@range "Julia-DCS: Main Kernel" begin
         d_q = CUDA.@sync kernel(d_atoms, args["grid-size"])
     end
@@ -335,16 +337,16 @@ function julia_spectral(args)
             2 .* (cos.(KZ) .- 1) ./ dz^2
         )
     end
-    
+
     NVTX.@range "Julia-Spectral: Warm-Up Kernel" begin
         _ = kernel(u0, k_squared, 1, ALPHA, DT)
     end
-
+    
     NVTX.@range "Julia-Spectral: Main Kernel" begin
         u_final = kernel(u0, k_squared, num_steps, ALPHA, DT)
     end
-    
-    return
+
+    return sum(u_final)
 end
 
 """

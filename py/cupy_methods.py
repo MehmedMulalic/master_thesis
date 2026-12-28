@@ -213,13 +213,10 @@ def cupy_conjugate_gradient(args, kernel_start_event):
     end.record()
     end.synchronize()
 
-    if info < 0:
-        raise ConvergenceException("ERROR: CG fatal error.")
-
-    residual = cp.linalg.norm(b - A@u) / cp.linalg.norm(b)
-    if residual > 1e-4:
-        print("")
-        print(f"Warning: Residual is {residual}, consider increasing maxiter")
+    if info != 0: raise ConvergenceException(f"CG did not converge (info={info})")
+    residual = float(cp.linalg.norm(b - A@u) / cp.linalg.norm(b))
+    if not np.isfinite(residual) or residual > args.tol:
+        raise ConvergenceException(f"CG relative residual {residual} exceeds tolerance {args.tol}")
 
     elapsed = cp.cuda.get_elapsed_time(start, end)
     total_sum = cp.sum(u).item()
