@@ -369,7 +369,7 @@ Calculates the heat equation through sparse matrix vector multiplication y = ax.
 Assumes equal spacing in all three dimensions (dx=dy=dz). Will not work for unequal spacing.
 
 The equation is defined as u_{n+1} = M * u_{n} where M is the sparse matrix defined as
-M = (I + alpha * delta t * laplacian) * u_n, where u_n is the flattened temperature field vector.
+M = I + (alpha * delta t * laplacian).
 
 Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
 """
@@ -378,7 +378,7 @@ function julia_spmv(args)
     @printf("\n")
     @printf("Grid size             :    [%d, %d, %d]\n", args["grid-size"], args["grid-size"], args["grid-size"])
 
-    function init_sparse_laplacian_array(n, dx::Float64)
+    function init_sparse_laplacian_array(n)
         lower  = ones(n-1)
         middle = fill(-2.0, n)
         upper  = ones(n-1)
@@ -394,7 +394,7 @@ function julia_spmv(args)
             kron(kron(D, eye), eye) +
             kron(kron(eye, D), eye) +
             kron(kron(eye, eye), D)
-        ) / dx^2
+        )
         return L
     end
 
@@ -413,11 +413,13 @@ function julia_spmv(args)
             throw(ArgumentError("SpMV grid exceeds 32-bit CSR offsets"))
 
         u0, dx, num_steps = init_heat_equation(args)
-        L = init_sparse_laplacian_array(n, dx)
+        L = init_sparse_laplacian_array(n)
         N = length(u0)
 
         u0 = vec(u0)
-        M = sparse(1.0I, N, N) + (ALPHA * DT * L)
+        coeff = ALPHA * DT / dx^2
+        nonzeros(L) .*= coeff
+        M = sparse(1.0I, N, N) + L
     end
 
     NVTX.@range "Julia-SpMV: H2D Communication" begin
@@ -429,7 +431,10 @@ function julia_spmv(args)
     end
 
     NVTX.@range "Julia-SpMV: Main Kernel" begin
-        u = CUDA.@sync kernel(u0, d_M, num_steps)
+        elapsed = CUDA.@elapsed begin
+            u = kernel(u0, d_M, num_steps)
+        end
+        @printf("Runtime: %.3f ms\n", 1000 * elapsed)
     end
 
     return sum(u)

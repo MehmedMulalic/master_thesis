@@ -23,6 +23,7 @@
 #include <sstream>
 #include <cmath>
 #include <climits>
+#include <utility>
 
 // Performs sum reduction on the device and copies the result to the host.
 double get_sum(double *d_in, int n) {
@@ -321,8 +322,8 @@ double cuda_spmv(const ParsedArgs &args) {
     printf("\nGrid size:    [%d, %d, %d]\n\n", args.grid_size, args.grid_size, args.grid_size);
 
     nvtxRangePushA("CUDA-SpMV: Value Init");
+        const int N = grid_count(args.grid_size);
         const int n = args.grid_size;
-        const int N = grid_count(n);
         const int64_t entries = N + 6LL*n*n*(n-1);
         if (entries > INT_MAX) throw std::invalid_argument("SpMV grid exceeds 32-bit CSR offsets");
         const int nnz = static_cast<int>(entries);
@@ -394,7 +395,11 @@ double cuda_spmv(const ParsedArgs &args) {
         CHECK_CUDA(cudaDeviceSynchronize());
     nvtxRangePop();
 
+    cudaEvent_t start, end;
+    CHECK_CUDA(cudaEventCreate(&start));
+    CHECK_CUDA(cudaEventCreate(&end));
     nvtxRangePushA("CUDA-SpMV: Main Kernel");
+        CHECK_CUDA(cudaEventRecord(start));
         for (int i = 0; i < params.num_steps; ++i) {
             CHECK_CUSPARSE(cusparseSpMV(
                 handle, CUSPARSE_OPERATION_NON_TRANSPOSE,
@@ -402,14 +407,22 @@ double cuda_spmv(const ParsedArgs &args) {
                 CUSPARSE_SPMV_ALG_DEFAULT, dBuffer
             ));
 
-            switch_pointers(d_inX, d_outY);
-            CHECK_CUSPARSE(cusparseDnVecSetValues(vecX, d_inX));
-            CHECK_CUSPARSE(cusparseDnVecSetValues(vecY, d_outY));
+            // Each descriptor stays bound to its original allocation.
+            std::swap(vecX, vecY);
+            std::swap(d_inX, d_outY);
         }
+        CHECK_CUDA(cudaEventRecord(end));
+        CHECK_CUDA(cudaEventSynchronize(end));
     nvtxRangePop();
 
+    float elapsed_ms;
+    CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start, end));
+    printf("Runtime: %.3f ms\n", elapsed_ms);
+    
     double result = get_sum(d_inX, N);
-
+    
+    CHECK_CUDA(cudaEventDestroy(start));
+    CHECK_CUDA(cudaEventDestroy(end));
     CHECK_CUSPARSE(cusparseDestroySpMat(matM));
     CHECK_CUSPARSE(cusparseDestroyDnVec(vecX));
     CHECK_CUSPARSE(cusparseDestroyDnVec(vecY));
@@ -464,7 +477,7 @@ double cuda_stencil(const ParsedArgs &args) {
             stencil_kernel<<<blocks, TPB_3D>>>(params.d_u0, dU_step, args.grid_size, coeff);
             CHECK_CUDA_KERNEL();
 
-            switch_pointers(params.d_u0, dU_step);
+            std::swap(params.d_u0, dU_step);
         }
         CHECK_CUDA(cudaEventRecord(end));
         CHECK_CUDA(cudaEventSynchronize(end));

@@ -377,7 +377,7 @@ def cupy_spmv(args, kernel_start_event):
     Assumes equal spacing in all three dimensions (dx=dy=dz). Will not work for unequal spacing.
 
     The equation is defined as u_{n+1} = M * u_{n} where M is the sparse matrix defined as
-    M = (I + alpha * delta t * laplacian) * u_n, where u_n is the flattened temperature field vector.
+    M = I + (alpha * delta t * laplacian).
 
     Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
     """
@@ -386,7 +386,7 @@ def cupy_spmv(args, kernel_start_event):
 
     print(f"\nGrid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]\n")
 
-    def init_sparse_laplacian_array(n, dx):
+    def init_sparse_laplacian_array(n):
         lower  = cp.ones(n-1, dtype=FLOAT_TYPE_ALIAS)
         middle = cp.full(n, -2.0, dtype=FLOAT_TYPE_ALIAS)
         upper  = cp.ones(n-1, dtype=FLOAT_TYPE_ALIAS)
@@ -399,12 +399,11 @@ def cupy_spmv(args, kernel_start_event):
         I = identity(n, format="csr", dtype=FLOAT_TYPE_ALIAS)
 
         L = (
-            kron(kron(D, I), I) +
-            kron(kron(I, D), I) +
-            kron(kron(I, I), D)
+            kron(kron(D, I), I, format="csr") +
+            kron(kron(I, D), I, format="csr") +
+            kron(kron(I, I), D, format="csr")
         )
-
-        return (L / dx**2).tocsr()
+        return L
 
     def kernel(u, M, num_steps):
         for _ in range(num_steps):
@@ -413,14 +412,21 @@ def cupy_spmv(args, kernel_start_event):
         return u
 
     with nvtx.annotate("CuPy-SpMV: Value Init"):
+        n = args.grid_size
+        if n**3 + 6 * n**2 * (n - 1) > np.iinfo(np.int32).max:
+            raise ValueError("SpMV grid exceeds 32-bit CSR offsets")
+
         u0, dx, num_steps = _init_heat_equation(args)
-        L = init_sparse_laplacian_array(args.grid_size, dx)
+        L = init_sparse_laplacian_array(n)
         N = u0.size
 
     with nvtx.annotate("CuPy-SpMV: Matrix-Vector Calculations"):
         u0 = cp.ravel(u0)
         I = identity(N, format="csr", dtype=FLOAT_TYPE_ALIAS)
-        M = I + (ALPHA * DT * L)
+        coeff = ALPHA * DT / (dx**2)
+        L.data *= coeff
+        M = (I + L).tocsr()
+        del I, L
     
     with nvtx.annotate("CuPy-SpMV: Warm-Up Kernel"):
         kernel(u0, M, 1)

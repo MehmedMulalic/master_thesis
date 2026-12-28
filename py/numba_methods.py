@@ -422,7 +422,7 @@ def numba_spmv(args, kernel_start_event):
     Assumes equal spacing in all three dimensions (dx=dy=dz). Will not work for unequal spacing.
 
     The equation is defined as u_{n+1} = M * u_{n} where M is the sparse matrix defined as
-    M = (I + alpha * delta t * laplacian) * u_n, where u_n is the flattened temperature field vector.
+    M = I + (alpha * delta t * laplacian.)
 
     Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
     """
@@ -494,15 +494,16 @@ def numba_spmv(args, kernel_start_event):
         N = n**3
         blocks = get_blocks(N)
 
-        d_counts = cuda.device_array(N, dtype=INTEGER_TYPE_ALIAS)
+        d_counts = cuda.device_array(N, dtype=np.int32)
         count_nnz_kernel[blocks, TPB](n, d_counts)
         d_counts = cp.asarray(d_counts)
 
-        d_rowOffset = cp.zeros(N+1, dtype=INTEGER_TYPE_ALIAS)
-        cp.cumsum(d_counts, dtype=INTEGER_TYPE_ALIAS, out=d_rowOffset[1:])
+        d_rowOffset = cp.zeros(N+1, dtype=np.int32)
+        cp.cumsum(d_counts, dtype=np.int32, out=d_rowOffset[1:])
         nnz = int(d_rowOffset[-1])
+        d_rowOffset = cuda.as_cuda_array(d_rowOffset)
 
-        d_colInd = cuda.device_array(nnz, dtype=INTEGER_TYPE_ALIAS)
+        d_colInd = cuda.device_array(nnz, dtype=np.int32)
         d_values = cuda.device_array(nnz, dtype=FLOAT_TYPE_ALIAS)
         fill_csr_kernel[blocks, TPB](n, d_rowOffset, d_colInd, d_values, coeff)
 
@@ -520,19 +521,21 @@ def numba_spmv(args, kernel_start_event):
 
 
     with nvtx.annotate("Numba-SpMV: Value Init"):
+        n = args.grid_size
+        if n**3 + 6 * n**2 * (n - 1) > np.iinfo(np.int32).max:
+            raise ValueError("SpMV grid exceeds 32-bit CSR offsets")
+
         u0, dx, num_steps = init_heat_equation(args)
-        nx = args.grid_size
         coeff = ALPHA*DT / dx**2
-        d_values, d_colInd, d_rowOffset = init_sparse_laplacian_array(nx, coeff)
+        d_values, d_colInd, d_rowOffset = init_sparse_laplacian_array(n, coeff)
 
-        a = cp.asarray(u0)
-        a = cp.ascontiguousarray(a).ravel()
-        b = cp.empty_like(a)
-
+        a = u0.reshape(u0.size)
+        b = cuda.device_array_like(a)
         blocks = get_blocks(a.size)
 
     with nvtx.annotate("Numba-SpMV: Warm-Up Kernel"):
         kernel[blocks, TPB](d_values, d_colInd, d_rowOffset, a, b)
+        cuda.synchronize()
 
     start, end = cuda.event(), cuda.event()
     kernel_start_event.set()
@@ -547,7 +550,7 @@ def numba_spmv(args, kernel_start_event):
     end.synchronize()
 
     elapsed = cuda.event_elapsed_time(start, end)
-    sum_total = cp.sum(a).item()
+    sum_total = cp.sum(cp.asarray(a)).item()
 
     return elapsed, sum_total
 
