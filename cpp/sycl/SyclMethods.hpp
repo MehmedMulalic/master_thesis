@@ -3,14 +3,18 @@
 
 #pragma once
 
-#include <chrono>
 #include <sycl/sycl.hpp>
-#include "ParsedArgs.hpp"
+#include <chrono>
+#include "Common.hpp"
 #include "Philox.cuh"
 
+#define TPB   256
+#define TPB_3D (4, 8, 8)
 #define K_E   8.987551786214e9    // https://en.wikipedia.org/wiki/Coulomb%27s_law
 #define ALPHA 1.6563e-4           // Thermal diffusivity of pure silver (99.9%) (m^2/s)
 #define DT    0.0003              // Time step (s)
+
+#define GET_BLOCKS(size) (((size) + TPB - 1) / TPB)
 
 struct CSR {
     int n;
@@ -23,18 +27,15 @@ struct Timing {
     double gpu_miliseconds;
 };
 
-inline int gpu_selector(sycl::queue q) {
-    try {
-        if (!q.get_device().has(sycl::aspect::gpu))
-            throw std::runtime_error("No GPU device available");
+inline void gpu_selector(const sycl::device& device) {
+    if (!device.has(sycl::aspect::gpu))
+        throw std::runtime_error("No GPU device available");
+    if (!device.has(sycl::aspect::fp64))
+        throw std::runtime_error("Stencil requires an FP64 GPU");
+    if (!device.has(sycl::aspect::usm_device_allocations))
+        throw std::runtime_error("Stencil requires device USM");
 
-        std::cout << "Running on " << q.get_device().get_info<sycl::info::device::name>() << std::endl;
-
-        return 0;
-    } catch (std::exception &e) {
-        std::cerr << "Exception: " << e.what() << std::endl;
-        return 1;
-    }
+    std::cout << "Running on " << device.get_info<sycl::info::device::name>() << std::endl;
 }
 
 template <typename Kernel>
@@ -44,10 +45,7 @@ Timing timed_kernel(sycl::range<3> range, Kernel kernel) {
         sycl::property::queue::enable_profiling{}
     };
 
-    int err = gpu_selector(q);
-    if (err) {
-        std::exit(EXIT_FAILURE);
-    }
+    gpu_selector(q.get_device());
 
     auto cpu_start = std::chrono::steady_clock::now();
 
@@ -64,12 +62,5 @@ Timing timed_kernel(sycl::range<3> range, Kernel kernel) {
         static_cast<double>(gpu_end - gpu_start) / 1e6
     };
 }
-
-double sycl_monte_carlo(const ParsedArgs& args);
-double sycl_conjugate_gradient(const ParsedArgs& args);
-double sycl_dcs(const ParsedArgs& args);
-double sycl_spectral(const ParsedArgs& args);
-double sycl_spmv(const ParsedArgs& args);
-double sycl_stencil(const ParsedArgs& args);
 
 #endif

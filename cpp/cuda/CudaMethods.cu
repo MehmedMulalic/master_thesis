@@ -6,9 +6,9 @@
  * which is why they are copied as-is from the repository.
 */
 
-#include "CudaMethods.hpp"
+#include "Common.hpp"
+#include "SolverMethods.hpp"
 #include "CudaMethods.cuh"
-#include "ParsedArgs.hpp"
 #include <iostream>
 #include <cuda_runtime.h>
 #include <cub/cub.cuh>

@@ -1,10 +1,95 @@
 #include <iostream>
+#include <memory>
+#include <sstream>
+#include <cstdio>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 #include <chrono>
 #include <cmath>
 #include <string>
 #include <sycl/sycl.hpp>
+
 #include "SyclMethods.hpp"
+#include "SolverMethods.hpp"
+#include "Common.hpp"
+
+void init_u0(sycl::queue& queue, double* u0, double Lx, int nx, double A, double x0, double sigma_initial) {
+    const int N = nx * nx * nx;
+    const int blocks = GET_BLOCKS(N);
+
+    queue.submit([&](sycl::handler& h) {
+        h.parallel_for(
+            sycl::nd_range<1>(
+                sycl::range<1>(blocks),
+                sycl::range<1>(TPB)
+            ),
+            [=](sycl::nd_item<1> item) {
+                const int idx = item.get_global_id(0);
+                if (idx >= N) return;
+
+                const int k = idx % nx;
+                const int j = (idx / nx) % nx;
+                const int i = idx / (nx * nx);
+
+                const double delta = Lx / (nx-1);
+                const double dx = i*delta - x0;
+                const double dy = j*delta - x0;
+                const double dz = k*delta - x0;
+
+                u0[idx] = A * sycl::exp(
+                    -(dx*dx + dy*dy + dz*dz) /
+                    (2.0 * sigma_initial * sigma_initial)
+                );
+            }
+        );
+    });
+}
+
+HeatParams init_heat_equation(const ParsedArgs& args, sycl::queue& queue, bool stability=true) {
+    const std::size_t nx = args.grid_size;
+    if (nx < 2) throw std::invalid_argument("Grid size must be at least 2");
+    HeatParams params;
+    
+    double A = 100.0;                       // Peak temperature (°C)
+    double sigma_initial = 0.2;             // Initial width (metres)
+
+    double x0 = 0.5;                        // Center
+    double Lx = 1.0;                        // Domain limit (metres)
+
+    double dx = Lx / (args.grid_size-1);    // Grid spacing
+    double steps = 60.0 * args.t_final / DT;
+    if (!(steps >= 0.5 && steps < 0x1.0p31 - 0.5))
+        throw std::invalid_argument("--t-final must yield between 1 and 2147483647 time steps");
+
+    const int num_steps = static_cast<int>(steps + 0.5);
+    printf("Simulation duration: %g min (%d steps)\n\n", args.t_final, num_steps);
+
+    // Stability
+    double r = ALPHA * DT / (dx*dx);
+    if (r > 1.0 / 6.0 && stability) {
+        std::ostringstream msg;
+        msg << "Unstable simulation; must be below 0.167. Current r: " << r;
+        throw std::runtime_error(msg.str());
+    }
+
+    double* d_u0 = sycl::malloc_device<double>(nx * nx * nx, queue);
+    if (!d_u0) throw std::bad_alloc();
+
+    // Initial condition (Gaussian bump)
+    try {
+        init_u0(queue, d_u0, Lx, nx, A, x0, sigma_initial);
+        queue.wait_and_throw();
+    } catch (...) {
+        sycl::free(d_u0, queue);
+        throw;
+    }
+    
+    params.num_steps = num_steps;
+    params.dx = dx;
+    params.d_u0 = d_u0;
+    return params;
+}
 
 void spmv(sycl::queue& q, std::size_t N, const CSR& A, const double* x, double* y) {
     q.parallel_for(sycl::range<1>(N), [=](sycl::id<1> id) {
@@ -409,5 +494,18 @@ double sycl_spmv(const ParsedArgs& args) {
 /*
 */
 double sycl_stencil(const ParsedArgs& args) {
-    return 0;
+    const std::size_t n = args.grid_size;
+    std::printf("\nGrid size:    [%zu, %zu, %zu]\n", n, n, n);
+
+    sycl::queue q{sycl::gpu_selector_v, sycl::property_list{
+        sycl::property::queue::in_order{}, sycl::property::queue::enable_profiling{}}};
+
+    const auto device = q.get_device();
+    gpu_selector(device);
+
+
+    const std::size_t elementCount = n * n * n;
+    const HeatParams params = init_heat_equation(args, q);
+    const double coeff = ALPHA * DT / (params.dx*params.dx);
+
 }

@@ -6,6 +6,12 @@
 #include <string>
 #include <cstdint>
 
+struct HeatParams {
+    int num_steps;
+    double dx;
+    double* d_u0;
+};
+
 //? Treba li dodati USM/buffer opciju? jedan je vise lower-level, drugi vise high-level
 struct ParsedArgs {
     std::string framework;

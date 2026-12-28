@@ -22,9 +22,8 @@
 #include <spdlog/sinks/stdout_sinks.h>
 #include <spdlog/sinks/basic_file_sink.h>
 
-#include "sycl/SyclMethods.hpp"
-#include "cuda/CudaMethods.hpp"
-#include "ParsedArgs.hpp"
+#include "SolverMethods.hpp"
+#include "Common.hpp"
 
 #define MONITOR_INTERVAL_MILIS 10
 
