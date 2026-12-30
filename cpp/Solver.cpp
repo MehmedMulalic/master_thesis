@@ -1,7 +1,7 @@
 #include <cmath>
 #include <atomic>
 #include <chrono>
-#include <condition_variable> 
+#include <algorithm>
 #include <exception>
 #include <functional>
 #include <iostream>
@@ -230,7 +230,10 @@ private:
         if (s.n_samples == 0) return s;
 
         s.gpu_max = *std::max_element(gpu_samples_.begin(), gpu_samples_.end());
-        s.gpu_avg = std::accumulate(mem_util_samples_.begin(), mem_util_samples_.end(), 0.0)
+        s.gpu_avg = std::accumulate(gpu_samples_.begin(), gpu_samples_.end(), 0.0)
+                    / static_cast<double>(s.n_samples);
+        s.mem_util_max = *std::max_element(mem_util_samples_.begin(), mem_util_samples_.end());
+        s.mem_util_avg = std::accumulate(mem_util_samples_.begin(), mem_util_samples_.end(), 0.0)
                     / static_cast<double>(s.n_samples);
         
         s.power_max = *std::max_element(power_samples_.begin(), power_samples_.end());
