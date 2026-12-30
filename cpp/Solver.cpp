@@ -2,20 +2,18 @@
 #include <atomic>
 #include <chrono>
 #include <algorithm>
+#include <cstdlib>
 #include <exception>
-#include <functional>
-#include <iostream>
+#include <future>
 #include <memory>
-#include <mutex>
-#include <numeric>
-#include <queue>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
-#include <unordered_set>
+#include <utility>
 #include <vector>
 
+#include <cuda_runtime_api.h>
 #include <nvml.h>
 #include <CLI/CLI.hpp>
 #include <spdlog/spdlog.h>
@@ -25,17 +23,23 @@
 #include "SolverMethods.hpp"
 #include "Common.hpp"
 
-#define MONITOR_INTERVAL_MILIS 10
+constexpr std::chrono::milliseconds MONITOR_INTERVAL{10};
 
-using WorkloadFn = std::function<double(const ParsedArgs&)>;
+using WorkloadFn = double (*)(const ParsedArgs&);
 
-static const std::unordered_map<std::string, std::string> num_method_map = {
-    {"mc"        , "Monte Carlo"},
-    {"cg"        , "Conjugate Gradient"},
-    {"dcs"       , "Direct Coulomb Summation"},
-    {"spectral"  , "Spectral"},
-    {"spmv"      , "Sparse Matrix-Vector Multiplication"},
-    {"stencil"   , "Stencil"}
+struct Method {
+    const char* name;
+    WorkloadFn cuda;
+    WorkloadFn sycl;
+};
+
+const std::unordered_map<std::string, Method> methods = {
+    {"mc",       {"Monte Carlo", cuda_monte_carlo, sycl_monte_carlo}},
+    {"cg",       {"Conjugate Gradient", cuda_conjugate_gradient, sycl_conjugate_gradient}},
+    {"dcs",      {"Direct Coulomb Summation", cuda_dcs, sycl_dcs}},
+    {"spectral", {"Spectral", cuda_spectral, sycl_spectral}},
+    {"spmv",     {"Sparse Matrix-Vector Multiplication", cuda_spmv, sycl_spmv}},
+    {"stencil",  {"Stencil", cuda_stencil, sycl_stencil}}
 };
 
 inline void init_logging(const std::string& log_file) {
@@ -48,13 +52,6 @@ inline void init_logging(const std::string& log_file) {
     logger->set_pattern("%Y-%m-%d %H:%M:%S - %v");
     
     spdlog::set_default_logger(logger);
-}
-
-inline WorkloadFn get_workload(ParsedArgs args, std::unordered_map<std::string, WorkloadFn> workload_map) {
-    auto it = workload_map.find(args.workload);
-    if (it == workload_map.end()) throw std::runtime_error("Unknown workload");
-
-    return it->second;
 }
 
 ParsedArgs parse_args(int argc, char** argv) {
@@ -104,221 +101,161 @@ ParsedArgs parse_args(int argc, char** argv) {
     return args;
 }
 
-struct Summary {
-    unsigned int    gpu_max       = 0;
-    double          gpu_avg       = 0.0;
-    unsigned int    mem_util_max  = 0;
-    double          mem_util_avg  = 0.0;
-    double          power_max     = 0.0;
-    double          power_avg     = 0.0;
-    int             n_samples     = 0;
-};
-
-std::ostream& operator<<(std::ostream& os, const Summary& summary) {
-    os << "* GPU Summary:\n"
-       << "  - Max GPU Utilizaiton:             " << summary.gpu_max << " %\n"
-       << "  - Avg GPU Utilization:             " << summary.gpu_avg << " %\n"
-       << "  - Max Memory Utilization:          " << summary.mem_util_max << " %\n"
-       << "  - Avg Memory Utilization:          " << summary.mem_util_avg << " %\n"
-       << "  - Max Power Consumption:           " << summary.power_max << " W\n"
-       << "  - Avg Power Consumption:           " << summary.power_avg << " W\n"
-       << "  - Number of samples:               " << summary.n_samples << '\n';
-
-    return os;
+void check_nvml(nvmlReturn_t status, const char* operation) {
+    if (status != NVML_SUCCESS)
+        throw std::runtime_error(std::string(operation) + ": " + nvmlErrorString(status));
 }
 
-struct GpuSample {
-    unsigned int gpu_util;
-    unsigned int mem_util;
-    unsigned long long mem_used;
-    unsigned long long mem_total;
-    double power_w;
+std::string cuda_bus_id() {
+    int device;
+    auto status = cudaGetDevice(&device);
+    if (status != cudaSuccess)
+        throw std::runtime_error(std::string("cudaGetDevice: ") + cudaGetErrorString(status));
+
+    char id[32]{};
+    status = cudaDeviceGetPCIBusId(id, sizeof(id), device);
+    if (status != cudaSuccess)
+        throw std::runtime_error(std::string("cudaDeviceGetPCIBusId: ") + cudaGetErrorString(status));
+    return id;
+}
+
+struct Summary {
+    std::size_t samples = 0;
+    unsigned int gpu_max = 0, mem_max = 0;
+    double gpu_sum = 0.0, mem_sum = 0.0;
+    double power_max = 0.0, power_sum = 0.0;
+
+    void print() const {
+        if (samples == 0) {
+            spdlog::warn("Workload finished before the first GPU sample");
+            return;
+        }
+        spdlog::info("GPU summary ({} samples)", samples);
+        spdlog::info("GPU utilization     : max {}%, avg {:.2f}%", gpu_max, gpu_sum / samples);
+        spdlog::info("Memory utilization  : max {}%, avg {:.2f}%", mem_max, mem_sum / samples);
+        spdlog::info("Power               : max {:.2f} W, avg {:.2f} W", power_max, power_sum / samples);
+    }
 };
 
 class GpuMonitor {
 public:
-    GpuMonitor() {
-        nvmlInit();
-        nvmlDeviceGetHandleByIndex(0, &handle_);
-
-        char name[NVML_DEVICE_NAME_BUFFER_SIZE];
-        nvmlDeviceGetName(handle_, name, sizeof(name));
-        device_name_ = name;
-
-        char driver[NVML_SYSTEM_DRIVER_VERSION_BUFFER_SIZE];
-        nvmlSystemGetDriverVersion(driver, sizeof(driver));
-        driver_version_ = driver;
-    }
-
     GpuMonitor(const GpuMonitor&) = delete;
     GpuMonitor& operator=(const GpuMonitor&) = delete;
 
+    GpuMonitor() = default;
     ~GpuMonitor() {
-        if (thread_.joinable()) {
-            stop_flag_.store(true);
-            thread_.join();
+        stop_flag_ = true;
+        if (worker_.valid()) worker_.wait();
+        if (!nvml_initialized_) return;
+        const auto status = nvmlShutdown();
+        if (status != NVML_SUCCESS)
+            spdlog::error("nvmlShutdown: {}", nvmlErrorString(status));
+    }
+
+    void start(const std::string& bus_id) {
+        std::promise<void> ready;
+        auto ready_future = ready.get_future();
+        worker_ = std::async(std::launch::async, &GpuMonitor::run, this, bus_id, std::move(ready));
+        if (ready_future.wait_for(std::chrono::seconds(30)) == std::future_status::timeout) {
+            spdlog::error("GPU monitor initialization timed out after 30 seconds");
+            spdlog::default_logger()->flush();
+            std::_Exit(EXIT_FAILURE);
         }
-
-        nvmlShutdown();
+        ready_future.get(); // Wait until warm-up summary finishes
     }
 
-    const std::string& device_name()    const { return device_name_; }
-    const std::string& driver_version() const { return driver_version_; }
-
-    void start() {
-        nvmlUtilization_t warmup{};
-        nvmlDeviceGetUtilizationRates(handle_, &warmup);
-        ready_flag_.store(true);
-        thread_ = std::thread(&GpuMonitor::run, this);
+    Summary stop() {
+        stop_flag_ = true;
+        return worker_.get(); 
     }
-
-    bool wait_ready(std::chrono::milliseconds timeout = std::chrono::milliseconds(5000)) const {
-        auto start = std::chrono::steady_clock::now();
-
-        while (!ready_flag_.load()) {
-            if (std::chrono::steady_clock::now() - start > timeout) return false;
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-
-        return true;
-    }
-
-    void stop() {
-        stop_flag_.store(true);
-        if (thread_.joinable()) thread_.join();
-        summary_ = compute_summary();
-    }
-
-    GpuSample latest() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return current_;
-    }
-
-    Summary summary() const { return summary_; }
 
 private:
-    void run() {
-        while (!stop_flag_.load()) {
-            nvmlUtilization_t util{};
-            nvmlMemory_t mem{};
-            unsigned int power_mw = 0;
+    struct Sample {
+        nvmlUtilization_t util{};
+        unsigned int power_mw = 0;
+    };
 
-            nvmlDeviceGetUtilizationRates(handle_, &util);
-            nvmlDeviceGetMemoryInfo(handle_, &mem);
-            nvmlDeviceGetPowerUsage(handle_, &power_mw);
-
-            GpuSample sample{
-                util.gpu, util.memory, mem.used, mem.total, power_mw / 1000.0
-            };
-
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                current_ = sample;
-            }
-
-            gpu_samples_.push_back(util.gpu);
-            mem_util_samples_.push_back(util.memory);
-            power_samples_.push_back(power_mw / 1000.0);
-
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        }
-    }
-
-    Summary compute_summary() const {
-        Summary s{};
-        s.n_samples = gpu_samples_.size();
-        if (s.n_samples == 0) return s;
-
-        s.gpu_max = *std::max_element(gpu_samples_.begin(), gpu_samples_.end());
-        s.gpu_avg = std::accumulate(gpu_samples_.begin(), gpu_samples_.end(), 0.0)
-                    / static_cast<double>(s.n_samples);
-        s.mem_util_max = *std::max_element(mem_util_samples_.begin(), mem_util_samples_.end());
-        s.mem_util_avg = std::accumulate(mem_util_samples_.begin(), mem_util_samples_.end(), 0.0)
-                    / static_cast<double>(s.n_samples);
-        
-        s.power_max = *std::max_element(power_samples_.begin(), power_samples_.end());
-        s.power_avg = std::accumulate(power_samples_.begin(), power_samples_.end(), 0.0)
-                    / static_cast<double>(s.n_samples);
-        
+    Sample sample() const {
+        Sample s;
+        check_nvml(nvmlDeviceGetUtilizationRates(handle_, &s.util), "nvmlDeviceGetUtilizationRates");
+        check_nvml(nvmlDeviceGetPowerUsage(handle_, &s.power_mw), "nvmlDeviceGetPowerUsage");
         return s;
     }
 
+    void initialize(const std::string& bus_id) {
+        check_nvml(nvmlInit(), "nvmlInit");
+        nvml_initialized_ = true;
+        check_nvml(nvmlDeviceGetHandleByPciBusId(bus_id.c_str(), &handle_),
+                   "nvmlDeviceGetHandleByPciBusId");
+
+        char name[NVML_DEVICE_NAME_BUFFER_SIZE]{};
+        char driver[NVML_SYSTEM_DRIVER_VERSION_BUFFER_SIZE]{};
+        check_nvml(nvmlDeviceGetName(handle_, name, sizeof(name)), "nvmlDeviceGetName");
+        check_nvml(nvmlSystemGetDriverVersion(driver, sizeof(driver)), "nvmlSystemGetDriverVersion");
+        spdlog::info("GPU name        : {} ({})", name, bus_id);
+        spdlog::info("Driver version  : {}", driver);
+
+        sample(); // Exclude the warm-up sample
+    }
+
+    Summary run(const std::string& bus_id, std::promise<void> ready) {
+        try {
+            initialize(bus_id);
+        } catch (...) {
+            ready.set_exception(std::current_exception());
+            throw;
+        }
+        ready.set_value();
+
+        Summary summary;
+        while (!stop_flag_) {
+            const Sample s = sample();
+            const double watts = s.power_mw / 1000.0;
+            ++summary.samples;
+            summary.gpu_max = std::max(summary.gpu_max, s.util.gpu);
+            summary.mem_max = std::max(summary.mem_max, s.util.memory);
+            summary.power_max = std::max(summary.power_max, watts);
+            summary.gpu_sum += s.util.gpu;
+            summary.mem_sum += s.util.memory;
+            summary.power_sum += watts;
+            std::this_thread::sleep_for(MONITOR_INTERVAL);
+        }
+        return summary;
+    }
+
+    bool nvml_initialized_ = false;
     nvmlDevice_t handle_{};
-    std::string device_name_;
-    std::string driver_version_;
-    
-    std::atomic<bool> ready_flag_{false};
     std::atomic<bool> stop_flag_{false};
-    std::thread thread_;
-
-    mutable std::mutex mutex_;
-    GpuSample current_{};
-
-    std::vector<unsigned int> gpu_samples_;
-    std::vector<unsigned int> mem_util_samples_;
-    std::vector<double> power_samples_;
-
-    Summary summary_{};
+    std::future<Summary> worker_;
 };
 
 int main(int argc, char** argv) {
-    ParsedArgs args = parse_args(argc, argv);
-    init_logging("CppSolver.log");
-    
-    spdlog::info("");
-    spdlog::info("{:#40}", "");
-    spdlog::info("Framework       : {}", args.framework);
-    spdlog::info("Workload        : {}\n", num_method_map.at(args.workload));
-
-    GpuMonitor monitor;
-    monitor.start();
-    monitor.wait_ready();
-
-    WorkloadFn workload;
-    if (args.framework == "cuda") {
-        const std::unordered_map<std::string, WorkloadFn> workload_map = {
-            {"mc"        , cuda_monte_carlo},
-            {"cg"        , cuda_conjugate_gradient},
-            {"dcs"       , cuda_dcs},
-            {"spectral"  , cuda_spectral},
-            {"spmv"      , cuda_spmv},
-            {"stencil"   , cuda_stencil},
-        };
-        workload = get_workload(args, workload_map);
-    }
-    else if (args.framework == "sycl") {
-        const std::unordered_map<std::string, WorkloadFn> workload_map = {
-            {"mc"        , sycl_monte_carlo},
-            {"cg"        , sycl_conjugate_gradient},
-            {"dcs"       , sycl_dcs},
-            {"spectral"  , sycl_spectral},
-            {"spmv"      , sycl_spmv},
-            {"stencil"   , sycl_stencil},
-        };
-        workload = get_workload(args, workload_map);
-    }
-    else {
-        throw std::runtime_error("Unknown framework");
-    }
-
     try {
-        double result = workload(args);
-        printf("Result: %.17g\n", result);
-    }
-    catch (const std::exception& e) {
-        std::cerr << "Workload execution failed: " << e.what() << std::endl;
-        monitor.stop();
-        return 1;
-    }
-    catch (...) {
-        std::cerr << "Unknown error occurred during workload execution." << std::endl;
-        monitor.stop();
-        return 1;
-    }
+        const ParsedArgs args = parse_args(argc, argv);
+        const Method& method = methods.at(args.workload);
+        const WorkloadFn workload = args.framework == "cuda" ? method.cuda : method.sycl;
+        init_logging("CppSolver.log");
 
-    monitor.stop();
-    Summary s = monitor.summary();
-    std::cout << s << std::endl;
+        spdlog::info("{}", std::string(40, '#'));
+        spdlog::info("Framework       : {}", args.framework);
+        spdlog::info("Workload        : {}\n", method.name);
 
-    return 0;
+        GpuMonitor monitor;
+        const auto bus_id = cuda_bus_id();
+        if (args.framework == "sycl") //TODO: Should I add device selection on multi-gpu environments?
+            spdlog::warn("Monitoring CUDA device {}. SYCL selects its GPU independently.", bus_id);
+
+        monitor.start(bus_id);
+        const double result = workload(args);
+        const Summary summary = monitor.stop();
+
+        spdlog::info("Result: {:.17g}", result);
+        summary.print();
+        return EXIT_SUCCESS;
+    } catch (const std::exception& e) {
+        spdlog::error("Solver failed: {}", e.what());
+    } catch (...) {
+        spdlog::error("Unknown solver error");
+    }
+    return EXIT_FAILURE;
 }

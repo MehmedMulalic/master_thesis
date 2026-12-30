@@ -3,10 +3,8 @@ from argparse import ArgumentDefaultsHelpFormatter, ArgumentParser
 from queue import Empty
 from pathlib import Path
 import multiprocessing as mp
-import pynvml
 import logging
 import sys
-import traceback
 import time
 
 LOG_FILE = Path(__file__).resolve().parent / "PySolver.log"
@@ -77,68 +75,19 @@ def parse_args(argv=None):
 
     if not 0 <= args.p_scatter <= 1:
         parser.error("--p-scatter must be between 0 and 1")
+    if args.grid_size is not None and args.grid_size > 2**32 - 1:
+        parser.error("--grid-size must be at most 4294967295")
     if args.workload in ("dcs", "stencil", "spmv", "spectral") and (args.grid_size is None or args.grid_size < 2):
         parser.error("--grid-size must be at least 2")
         
     return args
 
 def monitor(queue, stop_event, ready_event, kernel_start_event):
+    import pynvml
     pynvml.nvmlInit()
-    handle = pynvml.nvmlDeviceGetHandleByIndex(0)
-
-    queue.put({
-        "type"    : "gpu_stats",
-        "name"    : pynvml.nvmlDeviceGetName(handle),
-        "driver"  : pynvml.nvmlSystemGetDriverVersion(),
-    })
-
-    gpu_samples = []
-    mem_util_samples = []
-    power_samples = []
-
-    # Warm-up run
-    _ = pynvml.nvmlDeviceGetUtilizationRates(handle)
-    ready_event.set()
-
-    # Wait for kernel to start, then start monitoring
-    while not kernel_start_event.is_set():
-        if stop_event.is_set():
-            pynvml.nvmlShutdown()
-            return
-
-        kernel_start_event.wait(timeout=0.1)
-
-    # Gather information
     try:
-        while not stop_event.is_set():
-            util     = pynvml.nvmlDeviceGetUtilizationRates(handle)
-            mem      = pynvml.nvmlDeviceGetMemoryInfo(handle)
-            power_mw = pynvml.nvmlDeviceGetPowerUsage(handle)
-
-            gpu_samples.append(util.gpu)
-            mem_util_samples.append(util.memory)
-            power_samples.append(power_mw / 1000)
-            
-            queue.put({
-                "type"       : "gpu",
-                "gpu"        : util.gpu,
-                "mem_used"   : mem.used,
-                "mem_total"  : mem.total
-            })
-
-            time.sleep(MONITOR_INTERVAL)
+        _monitor_gpu(pynvml, queue, stop_event, ready_event, kernel_start_event)
     finally:
-        if gpu_samples:
-            queue.put({
-                "type"          : "gpu_summary",
-                "gpu_max"       : max(gpu_samples),
-                "gpu_avg"       : sum(gpu_samples) / len(gpu_samples),
-                "mem_util_max"  : max(mem_util_samples),
-                "mem_util_avg"  : sum(mem_util_samples) / len(mem_util_samples),
-                "power_max"     : max(power_samples),
-                "power_avg"     : sum(power_samples) / len(power_samples),
-                "num_samples"   : len(gpu_samples),
-            })
         pynvml.nvmlShutdown()
 
 def workload(queue, args, kernel_start_event):
@@ -181,22 +130,68 @@ def workload(queue, args, kernel_start_event):
             "result": result
         })
     except Exception as e:
-        logging.error(f"An error occured: {e}")
-        traceback.print_exc()
-        
         queue.put({
             "type": "error",
-            "message": "An error occured"
+            "message": f"An error occurred: {e}"
         })
         raise
 
-def _print_workload(message):
-    print("\r" + " " * 100 + "\r", end="")
-    logging.info("")
-    logging.info("GPU Summary:")
-    logging.info(f"  * Runtime  :    {message['runtime_ms']:,.3f} ms")
-    logging.info(f"  * Result   :    {message['result']}")
-    logging.info("")
+def _monitor_gpu(pynvml, queue, stop_event, ready_event, kernel_start_event):
+    from cupy.cuda import runtime
+    handle = pynvml.nvmlDeviceGetHandleByPciBusId(runtime.deviceGetPCIBusId(0))
+
+    queue.put({
+        "type"    : "gpu_stats",
+        "name"    : pynvml.nvmlDeviceGetName(handle),
+        "driver"  : pynvml.nvmlSystemGetDriverVersion(),
+    })
+
+    gpu_samples = []
+    mem_util_samples = []
+    power_samples = []
+
+    # Warm-up run
+    _ = pynvml.nvmlDeviceGetUtilizationRates(handle)
+    ready_event.set()
+
+    # Wait for kernel to start, then start monitoring
+    while not kernel_start_event.is_set():
+        if stop_event.is_set():
+            return
+
+        kernel_start_event.wait(timeout=0.1)
+
+    # Gather information
+    try:
+        while not stop_event.is_set():
+            util     = pynvml.nvmlDeviceGetUtilizationRates(handle)
+            mem      = pynvml.nvmlDeviceGetMemoryInfo(handle)
+            power_mw = pynvml.nvmlDeviceGetPowerUsage(handle)
+
+            gpu_samples.append(util.gpu)
+            mem_util_samples.append(util.memory)
+            power_samples.append(power_mw / 1000)
+            
+            queue.put({
+                "type"       : "gpu",
+                "gpu"        : util.gpu,
+                "mem_used"   : mem.used,
+                "mem_total"  : mem.total
+            })
+
+            time.sleep(MONITOR_INTERVAL)
+    finally:
+        if gpu_samples:
+            queue.put({
+                "type"          : "gpu_summary",
+                "gpu_max"       : max(gpu_samples),
+                "gpu_avg"       : sum(gpu_samples) / len(gpu_samples),
+                "mem_util_max"  : max(mem_util_samples),
+                "mem_util_avg"  : sum(mem_util_samples) / len(mem_util_samples),
+                "power_max"     : max(power_samples),
+                "power_avg"     : sum(power_samples) / len(power_samples),
+                "num_samples"   : len(gpu_samples),
+            })
 
 def _print_gpu(message):
     gpu = message["gpu"]
@@ -214,6 +209,58 @@ def _print_gpu(message):
         end="",
         flush=True
     )
+
+def _print_summary(message):
+    logging.info("")
+    logging.info(f"Max GPU Utilization     :    {message['gpu_max']:>3.2f}%")
+    logging.info(f"Avg GPU Utilization     :    {message['gpu_avg']:>3.2f}%")
+    logging.info(f"Max Memory Utilization  :    {message['mem_util_max']:>3.2f}%")
+    logging.info(f"Avg Memory Utilization  :    {message['mem_util_avg']:>3.2f}%")
+    logging.info(f"Max Power               :    {message['power_max']:>3.2f} W")
+    logging.info(f"Avg Power               :    {message['power_avg']:>3.2f} W")
+    logging.info(f"Number of Samples       :    {message['num_samples']}")
+
+def _print_workload(message):
+    print("\r" + " " * 100 + "\r", end="")
+    logging.info("")
+    logging.info("GPU Summary:")
+    logging.info(f"  * Runtime  :    {message['runtime_ms']:,.3f} ms")
+    logging.info(f"  * Result   :    {message['result']}")
+    logging.info("")
+
+def cleanup_process(process):
+    if process.pid is None:
+        return
+
+    process.join(timeout=2)
+    if process.is_alive():
+        process.terminate()
+        process.join(timeout=2)
+    if process.is_alive():
+        process.kill()
+        process.join()
+
+def receive_message(queue):
+    try:
+        message = queue.get(timeout=0.1)
+    except Empty:
+        return None
+
+    # Handle message
+    match message["type"]:
+        case "gpu_stats":
+            logging.info(f"GPU name        : {message['name']}")
+            logging.info(f"Driver version  : {message['driver']}")
+        case "gpu":
+            _print_gpu(message)
+        case "workload":
+            _print_workload(message)
+        case "gpu_summary":
+            _print_summary(message)
+        case "error":
+            logging.error(message["message"])
+
+    return message["type"]
 
 
 if __name__ == "__main__":
@@ -233,73 +280,50 @@ if __name__ == "__main__":
     monitor_process = mp.Process(target=monitor, args=(queue, stop_event, ready_event, kernel_start_event))
     workload_process = mp.Process(target=workload, args=(queue, args, kernel_start_event))
 
-    monitor_process.start()
-    ready_event.wait()
-    workload_process.start()
+    try:
+        # Begin monitoring
+        monitor_process.start()
+        if not ready_event.wait(timeout=30):
+            sys.exit("GPU monitor failed to initialize")
 
-    logging.info(f"Exec Arguments  : {sys.argv}")
-    logging.info(f"Workload PID    : {workload_process.pid}")
-    logging.info(f"Parent PID      : {mp.current_process().pid}")
-    logging.info(f"Process         : {mp.current_process().name}")
+        workload_process.start()
+        logging.info(f"Exec Arguments  : {sys.argv}")
+        logging.info(f"Workload PID    : {workload_process.pid}")
 
-    gpu = 0
-    mem_used = 0
-    mem_total = 0
+        # Workload execution
+        received = False
+        while workload_process.is_alive():
+            if not monitor_process.is_alive():
+                sys.exit("GPU monitor exited during execution")
 
-    while workload_process.is_alive():
-        try:
-            message = queue.get(timeout=0.1)
-        except Empty:
-            message = None
+            if receive_message(queue) == "workload":
+                received = True
 
-        while message is not None:
-            if message["type"] == "gpu_stats":
-                logging.info(f"GPU name        : {message['name']}")
-                logging.info(f"Driver version  : {message['driver']}")
-            
-            elif message["type"] == "gpu":
-                _print_gpu(message)
+        # Stop monitoring
+        stop_event.set()
+        deadline = time.monotonic() + 30
+        while True:
+            monitor_alive = monitor_process.is_alive()
+            if monitor_alive and time.monotonic() >= deadline:
+                sys.exit("GPU monitor failed to stop")
 
-            elif message["type"] == "workload":
-                _print_workload(message)
+            # Fetch last message
+            msg_type = receive_message(queue)
+            if msg_type == "workload":
+                received = True
+            if msg_type is None and not monitor_alive:
+                break
 
-            try:
-                message = queue.get_nowait()
-            except Empty:
-                message = None
+        if workload_process.exitcode:
+            sys.exit("Workload execution failed")
+        if monitor_process.exitcode:
+            sys.exit("GPU monitoring failed")
+        if not received:
+            sys.exit("No workload result received")
 
-    # Fetch last message
-    while True:
-        try:
-            message = queue.get_nowait()
-        except Empty:
-            break
-
-        if message["type"] == "workload":
-            _print_workload(message)
-
-    stop_event.set()
-
-    workload_process.join()
-    monitor_process.join(timeout=30)
-
-    if workload_process.exitcode:
-        sys.exit(1)
-
-    # Fetch summary
-    while True:
-        try:
-            message = queue.get_nowait()
-        except Empty:
-            break
-
-        if message["type"] == "gpu_summary":
-            logging.info("")
-            logging.info(f"Max GPU Utilization     :    {message['gpu_max']:>3.2f}%")
-            logging.info(f"Avg GPU Utilization     :    {message['gpu_avg']:>3.2f}%")
-            logging.info(f"Max Memory Utilization  :    {message['mem_util_max']:>3.2f}%")
-            logging.info(f"Avg Memory Utilization  :    {message['mem_util_avg']:>3.2f}%")
-            logging.info(f"Max Power               :    {message['power_max']:>3.2f} W")
-            logging.info(f"Avg Power               :    {message['power_avg']:>3.2f} W")
-            logging.info(f"Number of Samples       :    {message['num_samples']}")
-
+    finally:
+        stop_event.set()
+        cleanup_process(workload_process)
+        cleanup_process(monitor_process)
+        queue.close()
+        queue.join_thread()
