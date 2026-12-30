@@ -45,47 +45,55 @@ double get_sum(double *d_in, int n) {
     return result;
 }
 
-// Performs all the necessary steps for DCT-II
-void dctn(double *d_u0, double *d_orderedInput, cufftDoubleComplex* d_Y, cufftDoubleReal* d_C, cufftHandle &planR2C,
-          int blocks, int n, int batch, int elementCount) {
-    // Forward DCT
-    // 1. Reorder data v(n)
-    reordering_kernel<<<blocks, TPB>>>(d_u0, d_orderedInput, n, batch, elementCount);
-    CHECK_CUDA_KERNEL();
+/*
+* Performs all the necessary steps for 3D DCT-II.
+* Y represents the complex FFT output
+* C represents real DCT coefficients
+* DCT_3D(u) = DCT_X( DCT_Y(DCT_Z(u)) )
+*/
+void dctn(const double* input, double* orderedInput, cufftDoubleComplex* Y, cufftDoubleReal* C,
+          cufftHandle plan, int blocks, int n, int elementCount) {
+    for (int axis = 0; axis < 3; ++axis) {
+        // Forward DCT
+        // 1. Reorder data v(n)
+        reordering_kernel<<<blocks, TPB>>>(input, orderedInput, n, elementCount);
+        CHECK_CUDA_KERNEL();
 
-    // 2. FFT V[k]
-    CHECK_CUFFT(cufftExecD2Z(planR2C, d_orderedInput, d_Y));
+        // 2. FFT V[k]
+        CHECK_CUFFT(cufftExecD2Z(plan, orderedInput, Y));
 
-    // 3. Forward phase correction C[k]
-    dct_phase_correction<<<blocks, TPB>>>(d_Y, d_C, n, elementCount);
-    CHECK_CUDA_KERNEL();
+        // 3. Forward phase correction C[k]
+        dct_phase_correction<<<blocks, TPB>>>(Y, C, n, elementCount);
+        CHECK_CUDA_KERNEL();
+
+        input = C;
+    }
 }
 
-// Performs all the necessary steps for iDCT
-void idctn(double *d_u0, double *d_orderedInput, cufftDoubleReal *d_C, cufftDoubleComplex *d_V, cufftHandle &planC2R,
-          int blocks, int blocks_fft, int n, int batch, int elementCount) {
-    // iDCT
-    // 1. Calculate V[k]
-    idct_calc_vk<<<blocks_fft, TPB>>>(d_C, d_V, n, batch);
-    CHECK_CUDA_KERNEL();
-    
-    // 2. iFFT
-    CHECK_CUFFT(cufftExecZ2D(planC2R, d_V, d_orderedInput));
-    
-    // 3. Normalization
-    scaling_kernel<<<blocks, TPB>>>(d_orderedInput, elementCount, 1.0/n);
-    CHECK_CUDA_KERNEL();
+/*
+* Performs all the necessary steps for 3D iDCT
+* Y represents the complex FFT output
+* C is overwritten with the spatial result
+*/
+void idctn(cufftDoubleReal* C, double* orderedInput, cufftDoubleComplex* Y,
+           cufftHandle plan, int blocks, int blocks_fft, int n, int elementCount) {
+    for (int axis = 0; axis < 3; ++axis) {
+        // iDCT
+        // 1. Calculate V[k]
+        idct_calc_vk<<<blocks_fft, TPB>>>(C, Y, n, n*n);
+        CHECK_CUDA_KERNEL();
 
-    // 4. Undo reordering
-    unreordering_kernel<<<blocks, TPB>>>(d_orderedInput, d_u0, n, batch, elementCount);
-    CHECK_CUDA_KERNEL();
-}
+        // 2. iFFT
+        CHECK_CUFFT(cufftExecZ2D(plan, Y, orderedInput));
 
-void switch_pointers(double *&a, double *&b) {
-    // input, output = output, input
-    double *temp = a;
-    a = b;
-    b = temp;
+        // 3. Normalization
+        scaling_kernel<<<blocks, TPB>>>(orderedInput, elementCount, 1.0 / n);
+        CHECK_CUDA_KERNEL();
+
+        // 4. Undo reordering
+        unreordering_kernel<<<blocks, TPB>>>(orderedInput, C, n, elementCount);
+        CHECK_CUDA_KERNEL();
+    }
 }
 
 // Check if N^3 > INT_MAX === N^2 > INT_MAX/N
@@ -260,48 +268,51 @@ double cuda_spectral(const ParsedArgs &args) {
         CHECK_CUFFT(cufftPlan1d(&planR2C, n, CUFFT_D2Z, batch));
         CHECK_CUFFT(cufftPlan1d(&planC2R, n, CUFFT_Z2D, batch));
 
-        cufftDoubleReal *d_orderedInput, *d_C; // C[k] represents the real part of the forward FFT
+        cufftDoubleReal *d_orderedInput, *d_C; // C holds the real DCT coefficients
         CHECK_CUDA(cudaMalloc(&d_orderedInput, sizeof(cufftDoubleReal) * elementCount));
         CHECK_CUDA(cudaMalloc(&d_C,            sizeof(cufftDoubleReal) * elementCount));
 
-        cufftDoubleComplex *d_Y, *d_V;
-        int fft_size = batch * ((n/2) + 1); // As per cuFFT's docs
-        CHECK_CUDA(cudaMalloc(&d_Y, sizeof(cufftDoubleComplex) * fft_size));
+        cufftDoubleComplex *d_V;
+        const int fft_size = batch * (n/2 + 1); // As per cuFFT's docs
         CHECK_CUDA(cudaMalloc(&d_V, sizeof(cufftDoubleComplex) * fft_size));
 
         const int blocks = GET_BLOCKS(elementCount);
         const int blocks_fft = GET_BLOCKS(fft_size);
     nvtxRangePop();
         
+    auto solve = [&]() {
+        dctn(params.d_u0, d_orderedInput, d_V, d_C, planR2C, blocks, n, elementCount);
+        evolution_kernel<<<blocks, TPB>>>(d_C, coeff, n, elementCount);
+        CHECK_CUDA_KERNEL();
+        idctn(d_C, d_orderedInput, d_V, planC2R, blocks, blocks_fft, n, elementCount);
+    };
+
     nvtxRangePushA("CUDA-Spectral: Warm-Up Kernel");
-        dctn(params.d_u0, d_orderedInput, d_Y, d_C, planR2C, blocks, n, batch, elementCount);
-
-        // Evolution calculation
-        double coeff = ALPHA * DT * params.num_steps * 2.0 / (params.dx*params.dx);
-        evolution_kernel<<<blocks, TPB>>>(d_C, coeff, n, elementCount);
-        CHECK_CUDA_KERNEL();
-
-        idctn(d_orderedInput, params.d_u0, d_C, d_V, planC2R, blocks, blocks_fft, n, batch, elementCount);
+        solve();
+        CHECK_CUDA(cudaDeviceSynchronize());
     nvtxRangePop();
 
+    cudaEvent_t start, end;
+    CHECK_CUDA(cudaEventCreate(&start));
+    CHECK_CUDA(cudaEventCreate(&end));
     nvtxRangePushA("CUDA-Spectral: Main Kernel");
-        dctn(params.d_u0, d_orderedInput, d_Y, d_C, planR2C, blocks, n, batch, elementCount);
-
-        // Evolution calculation
-        evolution_kernel<<<blocks, TPB>>>(d_C, coeff, n, elementCount);
-        CHECK_CUDA_KERNEL();
-
-        idctn(params.d_u0, d_orderedInput, d_C, d_V, planC2R, blocks, blocks_fft, n, batch, elementCount);
+        CHECK_CUDA(cudaEventRecord(start));
+        solve();
+        CHECK_CUDA(cudaEventRecord(end));
+        CHECK_CUDA(cudaEventSynchronize(end));
     nvtxRangePop();
 
-    cudaDeviceSynchronize();
-    double result = get_sum(params.d_u0, elementCount);
+    float elapsed_ms;
+    CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start, end));
+    printf("Runtime: %.3f ms\n", elapsed_ms);
+    double result = get_sum(d_C, elementCount);
 
+    CHECK_CUDA(cudaEventDestroy(start));
+    CHECK_CUDA(cudaEventDestroy(end));
     CHECK_CUFFT(cufftDestroy(planR2C));
     CHECK_CUFFT(cufftDestroy(planC2R));
     CHECK_CUDA(cudaFree(params.d_u0));
     CHECK_CUDA(cudaFree(d_orderedInput));
-    CHECK_CUDA(cudaFree(d_Y));
     CHECK_CUDA(cudaFree(d_C));
     CHECK_CUDA(cudaFree(d_V));
 

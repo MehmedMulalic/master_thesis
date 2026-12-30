@@ -171,49 +171,50 @@ __global__ void stencil_kernel(const T* __restrict__ u, T* __restrict__ u_step,
  * 
  * C[k] represents DCT coefficients
  * V[k] represents DFT coefficients of v(n)
- * v(n) represents ordered y(n)
- * y(n) represents the extended input signal x(n)
+ * v(n) is x(n) reordered as even indices then reversed odd indices.
 */
 // Complex DFT X[k] and real DCT C[k]
 __global__ void dct_phase_correction(const cufftDoubleComplex* __restrict__ V,
                                      cufftDoubleReal* __restrict__ C,
-                                     int N, int elementCount) {
+                                     int n, int elementCount) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     if (idx >= elementCount) return;
 
-    int batch_idx = idx / N;
-    int k = idx % N;
-    int half = (N/2) + 1;
+    // From the cuFFT plan with n elements and a batch of n*n
+    int batch_idx = idx / n;
+    int k = idx % n;
+    int half = (n/2) + 1;
 
     int v_idx;
     bool use_conj = false;
-    if (k <= N / 2) {
+    if (k <= n / 2) {
         v_idx = (batch_idx*half) + k;
     } else {
         // From (25)
         // V[n-k] = V*[k]
-        v_idx = (batch_idx*half) + N - k;
+        v_idx = (batch_idx*half) + n - k;
         use_conj = true;
     }
 
     cufftDoubleComplex v = V[v_idx];
     if (use_conj) v.y = -v.y; // From (27)
 
-    // From (19a)
-    // W^{k}_{4N} = e^-jθ, where
-    // θ = kπ/2N
+    // From (19a): W^{k}_{4N} = e^-jθ, where θ = kπ/2N
     double s, c;
-    sincospi(k / (2.0*N), &s, &c);
+    sincospi(k / (2.0*n), &s, &c);
 
-    C[idx] = 2.0 * (v.x * c + v.y * s); // C[k] = 2 * real part
+    C[k*n*n + batch_idx] = 2.0 * (v.x * c + v.y * s); // C[k] = 2 * real part
 }
 
 __global__ void evolution_kernel(cufftDoubleReal* __restrict__ d_C, double coeff, int n, int elementCount) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     if (idx >= elementCount) return;
 
-    int kx = idx % n;
-    d_C[idx] *= exp(coeff * (cospi((double)kx / n) - 1.0));
+    const int kx = idx / (n*n), ky = (idx / n) % n, kz = idx % n;
+    const double lambda = (cospi(double(kx) / n) - 1.0)
+                        + (cospi(double(ky) / n) - 1.0)
+                        + (cospi(double(kz) / n) - 1.0);
+    d_C[idx] *= exp(coeff * lambda);
 }
 
 __global__ void idct_calc_vk(const cufftDoubleReal* __restrict__ C,
@@ -241,46 +242,42 @@ __global__ void idct_calc_vk(const cufftDoubleReal* __restrict__ C,
 
     // from (28)
     // V[k] = 1/2 e^jθ(a - jb) => 1/2(ac + bs + j(as - bc))
+    const bool zero_bins = (k == 0 || 2*k == N); // Enforce 0 imaginary value at DC and Nyquist bin
     double real = 0.5 * (a*c + b*s);
-    double imag = 0.5 * (a*s - b*c);
+    double imag = zero_bins ? 0.0 : 0.5 * (a*s - b*c);
     V[idx] = make_cuDoubleComplex(real, imag);
 }
 
 __global__ void reordering_kernel(const cufftDoubleReal* __restrict__ x,
-                                 cufftDoubleReal* __restrict__ v,
-                                 int N, int stride, int elementCount) {
-    const int idx = threadIdx.x + blockIdx.x * blockDim.x; // idx = x*YZ + y*Z + z;
+                                  cufftDoubleReal* __restrict__ v,
+                                  int n, int elementCount) {
+    const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     if (idx >= elementCount) return;
-    
-    int n    = (idx / stride) % N; // n    = y
-    int base = idx - (n * stride); // base = idx - y*Z = x*YZ + z
-    int half = (N + 1) / 2;
 
-    int src = (n < half) ? 2*n : 2*N - 2*n - 1;
+    const int k = idx % n;
+    const int half = (n + 1) / 2;
+    const int src = k < half ? 2*k : 2*n - 2*k - 1;
 
-    v[idx] = x[base + src*stride];
+    const int row_start = idx - k;
+    v[idx] = x[row_start + src];
 }
 
-__global__ void scaling_kernel(double *data, int element_count, double scale) {
+__global__ void scaling_kernel(double* data, int elementCount, double scale) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
-    const int stride = blockDim.x * gridDim.x;
-    for (auto i = idx; i < element_count; i += stride) {
-        data[i] *= scale;
-    }
+    if (idx < elementCount) data[idx] *= scale;
 }
 
 __global__ void unreordering_kernel(const cufftDoubleReal* __restrict__ v,
                                     cufftDoubleReal* __restrict__ x,
-                                    int N, int stride, int elementCount) {
+                                    int n, int elementCount) {
     const int idx = threadIdx.x + blockIdx.x * blockDim.x;
     if (idx >= elementCount) return;
 
-    int n    = (idx / stride) % N;
-    int base = idx - (n * stride);
-
-    int src = (n % 2 == 0) ? n/2 : N-1 - ((n-1) / 2);
-
-    x[idx] = v[base + src*stride];
+    const int k = idx % n;
+    const int src = k % 2 == 0 ? k/2 : n - 1 - k/2;
+    const int batch_idx = idx / n;
+    const int row_start = idx - k;
+    x[k*n*n + batch_idx] = v[row_start + src];
 }
 
 /*
