@@ -129,6 +129,7 @@ def cupy_monte_carlo(args, kernel_start_event):
 
     end.record()
     end.synchronize()
+    kernel_start_event.clear()
 
     elapsed = cp.cuda.get_elapsed_time(start, end)
     slab_report = tuple(map(int, counts.get()))
@@ -269,6 +270,7 @@ def cupy_dcs(args, kernel_start_event):
 
     end.record()
     end.synchronize()
+    kernel_start_event.clear()
 
     elapsed = cp.cuda.get_elapsed_time(start, end)
     sum_total = cp.sum(U).item()
@@ -316,6 +318,7 @@ def cupy_spectral(args, kernel_start_event):
 
     end.record()
     end.synchronize()
+    kernel_start_event.clear()
 
     elapsed = cp.cuda.get_elapsed_time(start, end)
     sum_total = cp.sum(u_final).item()
@@ -392,6 +395,7 @@ def cupy_spmv(args, kernel_start_event):
 
     end.record()
     end.synchronize()
+    kernel_start_event.clear()
 
     elapsed = cp.cuda.get_elapsed_time(start, end)
     sum_total = cp.sum(y).item()
@@ -462,6 +466,7 @@ def cupy_stencil(args, kernel_start_event):
 
     end.record()
     end.synchronize()
+    kernel_start_event.clear()
 
     elapsed = cp.cuda.get_elapsed_time(start, end)
     sum_total = cp.sum(u).item()

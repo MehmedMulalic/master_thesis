@@ -3,11 +3,14 @@
 
 #pragma once
 
-#include <stdio.h>
-#include <cstdlib>
 #include <algorithm>
+#include <cstdlib>
+#include <stdexcept>
+#include <stdio.h>
+#include <string>
 #include <vector>
 #include <cuda_runtime.h>
+#include <cusparse.h>
 #include <cufft.h>
 #include "Philox.cuh"
 
@@ -18,47 +21,27 @@
 #define ALPHA 1.6563e-4           // Thermal diffusivity of pure silver (99.9%) (m^2/s)
 #define DT    0.0003              // Time step (s)
 
-// Checks whether the last queued kernel returned any errors
-#define CHECK_CUDA_KERNEL()                                                    \
-{                                                                              \
-    cudaError_t err = cudaGetLastError();                                      \
-    if (err != cudaSuccess) {                                                  \
-        printf("Launch error: %s\n", cudaGetErrorString(err));                 \
-        exit(EXIT_FAILURE);                                                    \
-    }                                                                          \
-}                                                                              \
-
-#define CHECK_CUDA(func)                                                       \
-{                                                                              \
-    cudaError_t status = (func);                                               \
-    if (status != cudaSuccess) {                                               \
-        printf("CUDA API failed at line %d with error: %s (%d)\n",             \
-               __LINE__, cudaGetErrorString(status), status);                  \
-        exit(EXIT_FAILURE);                                                    \
-    }                                                                          \
+inline void check_status(cudaError_t code, const char* file, int line) {
+    if (code != cudaSuccess) throw std::runtime_error(
+        std::string(file) + ":" + std::to_string(line) + " CUDA: " + cudaGetErrorString(code));
 }
 
-#define CHECK_CUSPARSE(func)                                                   \
-{                                                                              \
-    cusparseStatus_t status = (func);                                          \
-    if (status != CUSPARSE_STATUS_SUCCESS) {                                   \
-        printf("CUSPARSE API failed at line %d with error: %s (%d)\n",         \
-               __LINE__, cusparseGetErrorString(status), status);              \
-        exit(EXIT_FAILURE);                                                    \
-    }                                                                          \
+inline void check_status(cusparseStatus_t code, const char* file, int line) {
+    if (code != CUSPARSE_STATUS_SUCCESS) throw std::runtime_error(
+        std::string(file) + ":" + std::to_string(line) + " cuSPARSE: " + cusparseGetErrorString(code));
 }
 
-#define CHECK_CUFFT(func)                                                      \
-{                                                                              \
-    cufftResult_t status = (func);                                             \
-    if (status != CUFFT_SUCCESS) {                                             \
-        printf("CUFFT API failed at line %d with error code: %d\n",            \
-               __LINE__, status);                                              \
-        exit(EXIT_FAILURE);                                                    \
-    }                                                                          \
+inline void check_status(cufftResult code, const char* file, int line) {
+    if (code != CUFFT_SUCCESS) throw std::runtime_error(
+        std::string(file) + ":" + std::to_string(line) + " cuFFT error " + std::to_string(code));
 }
 
-#define GET_BLOCKS(size) (((size) + TPB - 1) / TPB)
+#define CHECK_CUDA(func) check_status((func), __FILE__, __LINE__)
+#define CHECK_CUDA_KERNEL() CHECK_CUDA(cudaGetLastError())
+#define CHECK_CUSPARSE(func) check_status((func), __FILE__, __LINE__)
+#define CHECK_CUFFT(func) check_status((func), __FILE__, __LINE__)
+
+#define GET_BLOCKS(size) ((std::size_t(size) + TPB - 1) / TPB)
 
 inline dim3 get_3Dblocks(unsigned size) {
     const dim3 block = TPB_3D;

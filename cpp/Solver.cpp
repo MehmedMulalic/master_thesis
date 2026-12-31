@@ -243,6 +243,7 @@ void report_result(const Result& result, const ParsedArgs& args) {
                      slab->transmitted, slab->reflected, slab->absorbed, slab->steps);
         spdlog::info("Result (transmission probability): {:.17g}", double(slab->transmitted) / n);
     } else {
+        if (!std::isfinite(std::get<double>(result))) throw std::runtime_error("Non-finite result");
         spdlog::info("Result: {:.17g}", std::get<double>(result));
     }
 }

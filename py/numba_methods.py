@@ -115,7 +115,7 @@ def numba_monte_carlo(args, kernel_start_event):
         x, mu = 0.0, 1.0
         steps = np.uint64(0)
         while True:
-            a, b, c, _ = philox4x64_10(np.uint64(tid), steps, 0, 0, seed)
+            a, b, c, _ = philox4x64_10(np.uint64(tid), steps, np.uint64(0), np.uint64(0), seed)
             s = (-math.log(1.0 - uniform64(a)) / sigma_t) # Distance
             x += mu * s # Free flight
             steps += np.uint64(1)
@@ -155,6 +155,7 @@ def numba_monte_carlo(args, kernel_start_event):
 
     end.record()
     end.synchronize()
+    kernel_start_event.clear()
 
     elapsed = cuda.event_elapsed_time(start, end)
     slab_report = tuple(map(int, counts.copy_to_host()))
@@ -316,6 +317,7 @@ def numba_dcs(args, kernel_start_event):
 
     end.record()
     end.synchronize()
+    kernel_start_event.clear()
 
     elapsed = cuda.event_elapsed_time(start, end)
     sum_total = cp.sum(cp.asarray(d_output)).item()
@@ -368,6 +370,7 @@ def numba_spectral(args, kernel_start_event):
 
     end.record()
     end.synchronize()
+    kernel_start_event.clear()
 
     elapsed = cuda.event_elapsed_time(start, end)
     sum_total = cp.sum(u_final).item()
@@ -506,6 +509,7 @@ def numba_spmv(args, kernel_start_event):
 
     end.record()
     end.synchronize()
+    kernel_start_event.clear()
 
     elapsed = cuda.event_elapsed_time(start, end)
     sum_total = cp.sum(cp.asarray(a)).item()
@@ -571,6 +575,7 @@ def numba_stencil(args, kernel_start_event):
 
     end.record()
     end.synchronize()
+    kernel_start_event.clear()
 
     cp_u = cp.asarray(u)
     elapsed = cuda.event_elapsed_time(start, end)

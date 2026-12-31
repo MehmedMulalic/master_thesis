@@ -83,14 +83,19 @@ def parse_args(argv=None):
     return args
 
 def monitor(queue, stop_event, ready_event, kernel_start_event):
-    import pynvml
-    pynvml.nvmlInit()
     try:
-        _monitor_gpu(pynvml, queue, stop_event, ready_event, kernel_start_event)
-    finally:
-        pynvml.nvmlShutdown()
+        import pynvml
+        pynvml.nvmlInit()
+        try:
+            _monitor_gpu(pynvml, queue, stop_event, ready_event, kernel_start_event)
+        finally:
+            pynvml.nvmlShutdown()
+    except Exception as exc:
+        logging.exception("GPU monitor failed")
+        queue.put({"type": "error", "message": str(exc)})
+        raise
 
-def workload(queue, args, kernel_start_event):
+def framework_implementation(args):
     if args.framework == "cupy":
         from cupy_methods import (
             cupy_monte_carlo, cupy_conjugate_gradient, cupy_dcs,
@@ -120,8 +125,11 @@ def workload(queue, args, kernel_start_event):
             "stencil"   : numba_stencil,
         }
 
-    implementation = workload_map[args.workload]
+    return workload_map[args.workload]
+
+def workload(queue, args, kernel_start_event):
     try:
+        implementation = framework_implementation(args)
         runtime, result = implementation(args, kernel_start_event)
 
         queue.put({
@@ -152,7 +160,9 @@ def _monitor_gpu(pynvml, queue, stop_event, ready_event, kernel_start_event):
     power_samples = []
 
     # Warm-up run
-    _ = pynvml.nvmlDeviceGetUtilizationRates(handle)
+    pynvml.nvmlDeviceGetUtilizationRates(handle)
+    pynvml.nvmlDeviceGetMemoryInfo(handle)
+    pynvml.nvmlDeviceGetPowerUsage(handle)
     ready_event.set()
 
     # Wait for kernel to start, then start monitoring
@@ -165,6 +175,9 @@ def _monitor_gpu(pynvml, queue, stop_event, ready_event, kernel_start_event):
     # Gather information
     try:
         while not stop_event.is_set():
+            if not kernel_start_event.is_set():
+                stop_event.wait(0.1)
+                continue
             util     = pynvml.nvmlDeviceGetUtilizationRates(handle)
             mem      = pynvml.nvmlDeviceGetMemoryInfo(handle)
             power_mw = pynvml.nvmlDeviceGetPowerUsage(handle)
@@ -225,7 +238,10 @@ def _print_workload(message):
     print("\r" + " " * 100 + "\r", end="")
     logging.info("")
     logging.info("GPU Summary:")
-    logging.info(f"  * Runtime  :    {message['runtime_ms']:,.3f} ms")
+    runtime = message["runtime_ms"]
+    if not math.isfinite(runtime) or runtime < 0:
+        raise ValueError("Invalid GPU runtime")
+    logging.info("  * Runtime: %.17g ms", runtime)
     result = message["result"]
     if isinstance(result, tuple):
         transmitted, reflected, absorbed, steps = result
@@ -235,7 +251,9 @@ def _print_workload(message):
         logging.info(f"transmitted={transmitted} reflected={reflected} absorbed={absorbed} steps={steps}")
         logging.info(f"Result (transmission probability): {transmitted / n:.17g}")
     else:
-        logging.info(f"  * Result   :    {result}")
+        if not math.isfinite(result):
+            raise ValueError("Non-finite result")
+        logging.info("  * Result: %.17g", result)
     logging.info("")
 
 def cleanup_process(process):
@@ -293,8 +311,10 @@ if __name__ == "__main__":
     try:
         # Begin monitoring
         monitor_process.start()
-        if not ready_event.wait(timeout=30):
-            sys.exit("GPU monitor failed to initialize")
+        deadline = time.monotonic() + 30
+        while not ready_event.wait(timeout=0.1):
+            if not monitor_process.is_alive() or time.monotonic() >= deadline:
+                sys.exit("GPU monitor failed to initialize")
 
         workload_process.start()
         logging.info(f"Exec Arguments  : {sys.argv}")

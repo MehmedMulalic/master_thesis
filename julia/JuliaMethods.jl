@@ -102,7 +102,7 @@ function neutron!(counts, n, width, p_scatter, sigma_t, seed)
     steps = UInt64(0)
     local outcome
     while true
-        a, b, c, _ = philox4x64_10(tid, steps, 0, 0, seed)
+        a, b, c, _ = philox4x64_10(tid, steps, UInt64(0), UInt64(0), seed)
 
         s = (-log(1.0 - uniform64(a)) / sigma_t) # Distance
         x += mu * s # Free flight
@@ -261,7 +261,7 @@ function julia_dcs(args)
                 a = @view atoms[first:last, :]
 
                 # Broadcasting: (grid_chunk,) - (1, atom_chunk)
-                px, py, pz, q = (reshape(view(atoms, rows, j), 1, :) for j in 1:4)
+                px, py, pz, q = (reshape(view(a, :, j), 1, :) for j in 1:4)
                 r2 = (x .- px).^2 .+ (y .- py).^2 .+ (z .- pz).^2
 
                 r2 .= q ./ sqrt.(ifelse.(r2 .> 0.0, r2, Inf)) # Validity
