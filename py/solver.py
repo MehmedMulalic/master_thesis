@@ -127,6 +127,7 @@ def workload(queue, args, kernel_start_event):
         queue.put({
             "type": "workload",
             "runtime_ms": runtime,
+            "particle_count": args.particle_count,
             "result": result
         })
     except Exception as e:
@@ -225,7 +226,16 @@ def _print_workload(message):
     logging.info("")
     logging.info("GPU Summary:")
     logging.info(f"  * Runtime  :    {message['runtime_ms']:,.3f} ms")
-    logging.info(f"  * Result   :    {message['result']}")
+    result = message["result"]
+    if isinstance(result, tuple):
+        transmitted, reflected, absorbed, steps = result
+        n = message["particle_count"]
+        if transmitted + reflected + absorbed != n or steps < n:
+            raise ValueError("Invalid slab tallies")
+        logging.info(f"transmitted={transmitted} reflected={reflected} absorbed={absorbed} steps={steps}")
+        logging.info(f"Result (transmission probability): {transmitted / n:.17g}")
+    else:
+        logging.info(f"  * Result   :    {result}")
     logging.info("")
 
 def cleanup_process(process):

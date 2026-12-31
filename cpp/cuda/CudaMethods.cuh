@@ -108,7 +108,7 @@ __global__ void neutron_kernel(unsigned long long* __restrict__ counts, uint64_t
     int outcome;
     for (;;) {
         const u4_64 r = philox4x64_10(tid, steps++, 0, 0, seed, 0);
-        double s = -log(uniform64(result.x)) / sigma_t; // Distance
+        double s = -log(1.0 - uniform64(r.x)) / sigma_t; // Distance
         x += mu * s; // Free flight
 
         if (x >= width) { outcome = 0; break; } // Transmission

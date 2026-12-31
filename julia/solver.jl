@@ -95,11 +95,21 @@ function parse_cli(argv=ARGS)
     return args
 end
 
+report_result(result::Number, args) = println("Result: ", result)
+function report_result(slab::NamedTuple, args)
+    (; transmitted, reflected, absorbed, steps, runtime_ms) = slab
+    n = args["particle-count"]
+    (transmitted + reflected + absorbed == n && steps >= n) || error("Invalid slab tallies")
+    println("Runtime: $runtime_ms ms")
+    println("transmitted=$transmitted reflected=$reflected absorbed=$absorbed steps=$steps")
+    println("Result (transmission probability): ", transmitted / n)
+end
+
 CUDA.allowscalar(false)
 args = parse_cli()
 
 implementation = WORKLOAD_MAP[args["workload"]]
-println("Result: ", implementation(args))
+report_result(implementation(args), args)
 # warm up runs
 # CUDA.@sync implementation(args)
 # _ = @benchmark CUDA.@sync(implementation($args)) samples=SAMPLES evals=1

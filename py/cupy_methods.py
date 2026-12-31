@@ -11,7 +11,7 @@ K_E   = 8.987551786214e9    # https://en.wikipedia.org/wiki/Coulomb%27s_law
 ALPHA = 1.6563e-4           # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 DT    = 0.0003              # Time step (s)
 
-PHILOX = (Path(__file__).parent.parent / "common" / "Philox.cuh").read_text()
+PHILOX = (Path(__file__).parent.parent / "common" / "Philox.cuh").read_text(encoding="utf-8")
 FILL_KERNEL = r'''
 extern "C"
 __global__ void fill_atoms(double *atoms, uint64_t n, uint64_t grid_size, uint64_t k0, uint64_t k1) {
@@ -26,6 +26,16 @@ __global__ void fill_atoms(double *atoms, uint64_t n, uint64_t grid_size, uint64
 }
 '''
 fill = cp.RawKernel(PHILOX + FILL_KERNEL, "fill_atoms")
+
+_draw = cp.ElementwiseKernel(
+    "uint64 particle, uint64 flight, uint64 seed",
+    "float64 distance_u, float64 fate_u, float64 direction_u",
+    """
+    u4_64 r = philox4x64_10(particle, flight, 0, 0, seed, 0);
+    distance_u = 1.0 - uniform64(r.x);
+    fate_u = uniform64(r.y);
+    direction_u = uniform64(r.z);
+    """, "slab_draw", preamble=PHILOX)
 
 def _init_heat_equation(args, stability=True):
     """
@@ -66,30 +76,6 @@ def _init_heat_equation(args, stability=True):
 
     return u0, dx, num_steps
 
-def _philox(c0: cp.uint32, c1: cp.uint32, c2: cp.uint32, c3: cp.uint32, k0: cp.uint32, k1: cp.uint32):
-    MASK = np.uint64(0xFFFFFFFF)
-    M0 = np.uint64(0xD2511F53)
-    M1 = np.uint64(0xCD9E8D57)
-    W0 = 0x9E3779B9
-    W1 = 0xBB67AE85
-    
-    for _ in range(10):
-        p0 = c0.astype(cp.uint64) * M0
-        p1 = c2.astype(cp.uint64) * M1
-
-        hi0 = (p0 >> 32).astype(cp.uint32)
-        hi1 = (p1 >> 32).astype(cp.uint32)
-        lo0 = (p0 & MASK).astype(cp.uint32)
-        lo1 = (p1 & MASK).astype(cp.uint32)
-
-        c0, c1, c2, c3 = hi1 ^ c1 ^ k0, lo1, hi0 ^ c3 ^ k1, lo0
-        k0 += W0
-        k1 += W1
-
-    return c0, c1, c2, c3
-
-def _get_uniform(counter):
-    return ((counter >> 8) + 1) * 2.0**-24
 
 def cupy_monte_carlo(args, kernel_start_event):
     """
@@ -98,48 +84,37 @@ def cupy_monte_carlo(args, kernel_start_event):
 
     print("")
     print(f"Particle count  :    {args.particle_count:>10,}")
+    seed = np.uint64(args.seed)
 
-    def kernel(particle_count, p_scatter, L, seed):
-        k0, k1 = args.seed & 0xFFFFFFFF, args.seed >> 32
-
-        tally = cp.zeros(3)
-        steps = cp.zeros(1)
-
-        for start in range(0, particle_count, BATCH):
-            chunk = min(BATCH, particle_count - start)
-            idx = cp.arange(start, start + chunk, dtype=cp.uint32)
-            x = cp.zeros(chunk)
-            mu = cp.ones(chunk)
+    def kernel():
+        counts = cp.zeros(4, dtype=cp.uint64)
+        for start in range(0, args.particle_count, BATCH):
+            end = min(start + BATCH, args.particle_count)
+            idx = cp.arange(start, end, dtype=cp.uint64)
+            x = cp.zeros(idx.size, dtype=FLOAT_TYPE_ALIAS)
+            mu = cp.ones_like(x)
             collision = 0
 
-            while idx.size > 0:
-                n = idx.size
-                r0, r1, r2, _ = _philox(idx, cp.full(n, collision), cp.zeros(n), cp.zeros(n), k0, k1)
-
-                # Free flight
-                s = -cp.log(_get_uniform(r0)) / args.sigma_t
-                x += mu*s
-                steps += n
-
-                # Particle transmitted or reflected?
-                transmission = x >= L
-                reflection   = x < 0.0
-
-                # Particle transmitted or reflected?
-                out_of_bounds = transmission | reflection
-                absorption = ~out_of_bounds & (_get_uniform(r1) > p_scatter)
+            while idx.size:
+                u, fate, direction = _draw(idx, np.uint64(collision), seed)
+                s = -cp.log(u) / args.sigma_t # Distance
+                x += mu * s # Free flight
                 
-                tally[0] += transmission.sum()
-                tally[1] += reflection.sum()
-                tally[2] += absorption.sum()
+                transmission = x >= args.domain
+                reflection = x < 0.0
+                not_escaped = ~(transmission | reflection)
+                absorbed = not_escaped & (fate >= args.p_scatter)
+                counts[0] += transmission.sum(dtype=cp.uint64)
+                counts[1] += reflection.sum(dtype=cp.uint64)
+                counts[2] += absorbed.sum(dtype=cp.uint64)
+                counts[3] += np.uint64(idx.size)
 
-                alive = ~(out_of_bounds | absorption)
-                mu = (2.0*_get_uniform(r2) - 1.0)[alive]
-                x = x[alive]
-                idx = idx[alive]
+                alive = not_escaped & ~absorbed
+                idx, x = idx[alive], x[alive]
+                mu = 2.0*direction[alive] - 1.0
                 collision += 1
 
-        return tally, steps
+        return counts
 
     with nvtx.annotate("CuPy-MC: Warm-Up Kernel"):
         kernel()
@@ -150,21 +125,15 @@ def cupy_monte_carlo(args, kernel_start_event):
     start.record()
 
     with nvtx.annotate("CuPy-MC: Main Kernel"):
-        tally, steps = kernel(args.particle_count, args.p_scatter, args.domain, args.seed)
+        counts = kernel()
 
     end.record()
     end.synchronize()
 
     elapsed = cp.cuda.get_elapsed_time(start, end)
-    h_tally, h_steps = tally.get(), steps.get()[0]
-    results = {
-        "transmitted"   : h_tally[0] / N,
-        "reflected"     : h_tally[1] / N,
-        "absorbed"      : h_tally[2] / N,
-        "steps"         : h_steps
-    }
+    slab_report = tuple(map(int, counts.get()))
 
-    return elapsed, results
+    return elapsed, slab_report
 
 def cupy_conjugate_gradient(args, kernel_start_event):
     """
@@ -221,9 +190,9 @@ def cupy_conjugate_gradient(args, kernel_start_event):
         raise ConvergenceException(f"CG relative residual {residual} exceeds tolerance {args.tol}")
 
     elapsed = cp.cuda.get_elapsed_time(start, end)
-    total_sum = cp.sum(u).item()
+    sum_total = cp.sum(u).item()
 
-    return elapsed, total_sum
+    return elapsed, sum_total
 
 def cupy_dcs(args, kernel_start_event):
     """

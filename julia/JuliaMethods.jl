@@ -1,7 +1,8 @@
 module JuliaMethods
 
 using LinearAlgebra, SparseArrays
-using NVTX, CUDA, CUDA.cuSPARSE: CuSparseMatrixCSR
+using NVTX, CUDA
+using CUDA.cuSPARSE: CuSparseMatrixCSR
 using Statistics
 using Printf
 using FFTW, Krylov
@@ -92,48 +93,36 @@ end
 
 @inline uniform64(x) = FloatTypeAlias(x >> 11) * 0x1.0p-53
 
-function neutron!(tally, steps, n, domain, scatter, sigma_t, seed)
+function neutron!(counts, n, width, p_scatter, sigma_t, seed)
     tid = UInt64((blockIdx().x - 1)*blockDim().x + threadIdx().x - 1)
-    stride = UInt64(gridDim().x * blockDim().x)
-    n_transmission = n_reflection = n_absorption = num_steps = UInt64(0) # fission is excluded
+    tid >= n && return nothing
 
-    while tid < n
-        x, mu = 0.0, 1.0
-        collision = UInt64(0)
+    x, mu = 0.0, 1.0
+    steps = UInt64(0)
+    local outcome
+    while true
+        a, b, c, _ = philox4x64_10(tid, steps, 0, 0, seed)
 
-        while true
-            a, b, c, d = philox4x64_10(tid, collision, UInt64(0), UInt64(0), seed)
+        s = (-log(1.0 - uniform64(a)) / sigma_t) # Distance
+        x += mu * s # Free flight
+        steps += UInt64(1)
 
-            # Free flight
-            s = -log(1.0 - uniform64(a)) / sigma_t
-            x += mu * s
-            num_steps += 1
-
-            # Particle transmitted or reflected?
-            if x >= domain
-                n_transmission += 1
-                break
-            elseif x < 0.0
-                n_reflection += 1
-                break
-
-            # Particle absorbed or scattered?
-            elseif uniform64(b) >= scatter
-                n_absorption += 1
-                break
-            end
-
-            mu = 2.0*uniform64(c) - 1.0
-            collision += 1
+        if x >= width # Transmission
+            outcome = 1
+            break
+        elseif x < 0.0 # Reflection
+            outcome = 2
+            break
+        elseif uniform64(b) >= p_scatter # Absorbed/scattered
+            outcome = 3
+            break
         end
 
-        tid += stride
+        mu = 2.0*uniform64(c) - 1.0
     end
 
-    CUDA.@atomic tally[1] += n_transmission
-    CUDA.@atomic tally[2] += n_reflection
-    CUDA.@atomic tally[3] += n_absorption
-    CUDA.@atomic steps[1] += num_steps
+    CUDA.@atomic counts[outcome] += UInt64(1)
+    CUDA.@atomic counts[4] += steps
     return nothing
 end
 
@@ -145,25 +134,23 @@ function julia_monte_carlo(args)
     @printf()
     
     n = args["particle-count"]
-    d_tally = CUDA.zeros(UInt64, 3)
-    d_steps = CUDA.zeros(UInt64, 1)
-    params = (d_tally, d_steps, n, args["domain"], args["p-scatter"], args["sigma-t"], args["seed"])
+    counts = CUDA.zeros(UInt64, 4)
+    params = (counts, n, args["domain"], args["p-scatter"], args["sigma-t"], args["seed"])
 
     NVTX.@range "Julia-MC: Warm-Up Kernel" begin
         CUDA.@sync @cuda threads=TPB blocks=cld(n, TPB) neutron!(params...)
     end
-    fill!(d_tally, UInt64(0))
-    fill!(d_steps, UInt64(0))
+    fill!(counts, UInt64(0))
 
+    local elapsed
     NVTX.@range "Julia-MC: Main Kernel" begin
-        CUDA.@sync @cuda threads=TPB blocks=cld(n, TPB) neutron!(params...)
+        elapsed = CUDA.@elapsed begin
+            @cuda threads=TPB blocks=cld(n, TPB) neutron!(params...)
+        end
     end
 
-    t, r, a = Array(d_tally)
-    steps = only(Array(d_steps))
-    (t + r + a == n && steps >= n) || error("Invalid slab tallies")
-    println("transmitted=$t reflected=$r absorbed=$a steps=$steps")
-    return t / n
+    transmitted, reflected, absorbed, steps = Array(counts)
+    return (; transmitted, reflected, absorbed, steps, runtime_ms=1000 * elapsed)
 end
 
 """

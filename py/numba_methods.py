@@ -16,7 +16,6 @@ import math
 import nvtx
 import numba_utils as nu
 
-INTEGER_TYPE_ALIAS = np.int64
 K_E    = 8.987551786214e9   # https://en.wikipedia.org/wiki/Coulomb%27s_law
 ALPHA  = 1.6563e-4          # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 DT     = 0.0003             # Time step (s)
@@ -49,7 +48,7 @@ def uniform64(x: np.uint64):
 
 @cuda.jit
 def fill_atoms(atoms, n, grid_size, seed: np.uint64):
-    i = cuda.grid(1)
+    i = cuda.grid(1) # type: ignore
     if i < n:
         a, b, c, d = philox4x64_10(np.uint64(i), np.uint64(0), np.uint64(0), np.uint64(0), seed)
         range = np.uint64(grid_size + 1)
@@ -108,58 +107,46 @@ def numba_monte_carlo(args, kernel_start_event):
     print()
     
     @cuda.jit
-    def kernel(tally, steps, n, width, scatter, sigma_t, seed):
+    def kernel(counts, n, width, p_scatter, sigma_t, seed):
         tid = cuda.grid(1) # type: ignore
-        stride = cuda.gridDim.x * cuda.blockDim.x
-        n_transmission = n_reflection = n_absorption = num_steps = np.uint64(0) # fission is excluded
+        if tid >= n:
+            return
 
-        while tid < n:
-            x, mu = 0.0, 1.0
-            collision = np.uint64(0)
+        x, mu = 0.0, 1.0
+        steps = np.uint64(0)
+        while True:
+            a, b, c, _ = philox4x64_10(np.uint64(tid), steps, 0, 0, seed)
+            s = (-math.log(1.0 - uniform64(a)) / sigma_t) # Distance
+            x += mu * s # Free flight
+            steps += np.uint64(1)
 
-            while True:
-                a, b, c, _ = philox4x64_10(np.uint64(tid), collision, 0, 0, seed)
+            if x >= width: # Transmission
+                outcome = 0
+                break
+            if x < 0.0: # Reflection
+                outcome = 1
+                break
+            if uniform64(b) >= p_scatter: # Absorbed/scattered
+                outcome = 2
+                break
 
-                # Free flight
-                s = (-math.log(1.0 - uniform64(a)) / sigma_t)
-                x += mu * s
-                num_steps += 1
+            mu = 2.0 * uniform64(c) - 1.0
 
-                # Particle transmitted or reflected?
-                if x >= width:
-                    n_transmission =+ 1
-                    break
-                elif x < 0.0:
-                    n_reflection += 1
-                    break
-
-                # Particle absorbed or scattered?
-                elif uniform64(b) >= scatter:
-                    n_absorption += 1
-                    break
-
-                mu = 2.0 * uniform64(c) - 1.0
-                collision += 1
-            tid += stride
-                
-        cuda.atomic.add(tally, 0, n_transmission)
-        cuda.atomic.add(tally, 1, n_reflection)
-        cuda.atomic.add(tally, 2, n_absorption)
-        cuda.atomic.add(steps, 0, num_steps)
+        cuda.atomic.add(counts, outcome, np.uint64(1))
+        cuda.atomic.add(counts, 3, steps)
 
     n = args.particle_count
-    zeros = np.zeros(3, dtype=np.uint64)
-    tally = cuda.to_device(zeros)
-    steps = cuda.to_device(np.array(0, dtype=np.uint64))
-    params = tally, steps, n, args.domain, args.p_scatter, args.sigma_t, np.uint64(args.seed)
+    zeros = np.zeros(4, dtype=np.uint64)
+    counts = cuda.to_device(zeros)
+    params = counts, n, args.domain, args.p_scatter, args.sigma_t, np.uint64(args.seed)
     blocks = get_blocks(n)
 
     with nvtx.annotate("Numba-MC: Warm-Up Kernel"):
         kernel[blocks, TPB](*params)
-    tally.copy_to_device(zeros)
-    steps.copy_to_device(np.array(0, dtype=np.uint64))
+        cuda.synchronize()
+    counts.copy_to_device(zeros)
 
-    start, end = cuda.event(), cuda.event()    
+    start, end = cuda.event(), cuda.event()
     kernel_start_event.set()
     start.record()
 
@@ -170,9 +157,9 @@ def numba_monte_carlo(args, kernel_start_event):
     end.synchronize()
 
     elapsed = cuda.event_elapsed_time(start, end)
-    sum_total = tally.copy_to_host()
-
-    return elapsed, sum_total
+    slab_report = tuple(map(int, counts.copy_to_host()))
+    
+    return elapsed, slab_report
 
 def numba_conjugate_gradient(args, kernel_start_event):
     """
