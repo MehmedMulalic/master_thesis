@@ -5,7 +5,12 @@
 
 #include "Common.hpp"
 
-double cuda_monte_carlo(const ParsedArgs &args);
+struct SlabResult {
+    uint64_t transmitted, reflected, absorbed, steps;
+    double runtime_ms;
+};
+
+SlabResult cuda_monte_carlo(const ParsedArgs &args);
 double cuda_conjugate_gradient(const ParsedArgs &args);
 double cuda_dcs(const ParsedArgs &args);
 double cuda_spectral(const ParsedArgs &args);

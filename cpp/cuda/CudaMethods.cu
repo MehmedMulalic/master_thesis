@@ -151,41 +151,37 @@ HeatParams init_heat_equation(const ParsedArgs& args, bool stability=true) {
     return params;
 }
 
-double cuda_monte_carlo(const ParsedArgs &args) {
-    const double sigma_t = 1.0;
-    // const double L = 1.0;
-
+SlabResult cuda_monte_carlo(const ParsedArgs &args) {
     nvtxRangePushA("CUDA-MC: Value Init");
-        uint32_t *output, *steps;
-        CHECK_CUDA(cudaMalloc(&output, sizeof(uint32_t)*3));
-        CHECK_CUDA(cudaMalloc(&steps, sizeof(uint32_t)));
-        CHECK_CUDA(cudaMemset(output, 0, sizeof(uint32_t)*3));
-        CHECK_CUDA(cudaMemset(steps, 0, sizeof(uint32_t)));
+        const int blocks = GET_BLOCKS(args.particle_count);
+        unsigned long long host[4], *counts;
+        CHECK_CUDA(cudaMalloc(&counts, sizeof(host)));
 
-        int blocks = GET_BLOCKS(args.particle_count);
+        cudaEvent_t start, end;
+        CHECK_CUDA(cudaEventCreate(&start));
+        CHECK_CUDA(cudaEventCreate(&end));
     nvtxRangePop();
 
-    nvtxRangePushA("CUDA-MC: Warm-Up Kernel");
-        neutron_kernel<<<blocks, TPB>>>(100.0, 0.9, sigma_t, args.particle_count, args.seed, output, steps);
-        CHECK_CUDA_KERNEL();
-    nvtxRangePop();
+    for (int run = 0; run < 2; ++run) {
+        CHECK_CUDA(cudaMemset(counts, 0, sizeof(host)));
+        nvtxRangePushA(run ? "CUDA-MC: Main Kernel" : "CUDA-MC: Warm-Up Kernel");
+            if (run) CHECK_CUDA(cudaEventRecord(start));
+            neutron_kernel<<<blocks, TPB>>>(counts, args.particle_count, args.domain,
+                                            args.p_scatter, args.sigma_t, args.seed);
+            CHECK_CUDA_KERNEL();
+            CHECK_CUDA(cudaEventRecord(end));
+            CHECK_CUDA(cudaEventSynchronize(end));
+        nvtxRangePop();
+    }
 
-    CHECK_CUDA(cudaMemset(output, 0, sizeof(uint32_t)*3));
-    CHECK_CUDA(cudaMemset(steps, 0, sizeof(uint32_t)));
+    float elapsed_ms;
+    CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start, end));
+    CHECK_CUDA(cudaMemcpy(host, counts, sizeof(host), cudaMemcpyDeviceToHost));
 
-    nvtxRangePushA("CUDA-MC: Main Kernel");
-        neutron_kernel<<<blocks, TPB>>>(100.0, 0.9, sigma_t, args.particle_count, args.seed, output, steps);
-        CHECK_CUDA_KERNEL();
-    nvtxRangePop();
-
-    uint32_t h_output[3]; //! Solver:334 needs to change return value type
-    uint32_t h_steps;
-    CHECK_CUDA(cudaMemcpy(h_output, output, sizeof(uint32_t)*3, cudaMemcpyDeviceToHost));
-    CHECK_CUDA(cudaMemcpy(&h_steps, steps, sizeof(uint32_t), cudaMemcpyDeviceToHost));
-
-    CHECK_CUDA(cudaFree(output));
-    CHECK_CUDA(cudaFree(steps));
-    return 0;
+    CHECK_CUDA(cudaEventDestroy(start));
+    CHECK_CUDA(cudaEventDestroy(end));
+    CHECK_CUDA(cudaFree(counts));
+    return {host[0], host[1], host[2], host[3], elapsed_ms};
 }
 
 double cuda_conjugate_gradient(const ParsedArgs &args) {

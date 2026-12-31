@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <exception>
+#include <functional>
 #include <future>
 #include <memory>
 #include <stdexcept>
@@ -11,6 +12,7 @@
 #include <thread>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <cuda_runtime_api.h>
@@ -25,7 +27,8 @@
 
 constexpr std::chrono::milliseconds MONITOR_INTERVAL{10};
 
-using WorkloadFn = double (*)(const ParsedArgs&);
+using Result = std::variant<double, SlabResult>;
+using WorkloadFn = std::function<Result(const ParsedArgs&)>;
 
 struct Method {
     const char* name;
@@ -229,6 +232,21 @@ private:
     std::future<Summary> worker_;
 };
 
+void report_result(const Result& result, const ParsedArgs& args) {
+    if (const auto* slab = std::get_if<SlabResult>(&result)) {
+        const auto n = args.particle_count;
+        if (slab->transmitted + slab->reflected + slab->absorbed != n || slab->steps < n)
+            throw std::runtime_error("Invalid slab tallies");
+
+        spdlog::info("Runtime: {:.3f} ms", slab->runtime_ms);
+        spdlog::info("transmitted={} reflected={} absorbed={} steps={}",
+                     slab->transmitted, slab->reflected, slab->absorbed, slab->steps);
+        spdlog::info("Result (transmission probability): {:.17g}", double(slab->transmitted) / n);
+    } else {
+        spdlog::info("Result: {:.17g}", std::get<double>(result));
+    }
+}
+
 int main(int argc, char** argv) {
     try {
         const ParsedArgs args = parse_args(argc, argv);
@@ -246,10 +264,10 @@ int main(int argc, char** argv) {
             spdlog::warn("Monitoring CUDA device {}. SYCL selects its GPU independently.", bus_id);
 
         monitor.start(bus_id);
-        const double result = workload(args);
+        const Result result = workload(args);
         const Summary summary = monitor.stop();
 
-        spdlog::info("Result: {:.17g}", result);
+        report_result(result, args);
         summary.print();
         return EXIT_SUCCESS;
     } catch (const std::exception& e) {

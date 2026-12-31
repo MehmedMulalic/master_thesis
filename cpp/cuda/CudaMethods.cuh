@@ -92,48 +92,33 @@ __global__ void init_u0(double *u0, double Lx, int nx, double A, double x0, doub
 }
 
 /*
+* 0 - Transmitted, 1 - Reflected, 2 - Absorbed; Fission is excluded.
 * 1. Generate a uniformly distributed random number.
 * 2. Take its logarithm.
 * 3. Divide by the total macroscopic cross-section.
 * 4. Obtain the distance the neutron travels before its next collision.
 */
-__global__ void neutron_kernel(const double L, const double p_scatter, const double sigma_t, const uint64_t particle_count, const uint64_t seed,
-                               uint64_t* __restrict__ tally, uint64_t* __restrict__ steps) {
-    uint64_t tid = threadIdx.x + blockIdx.x * blockDim.x;
-    const uint64_t stride = gridDim.x * blockDim.x;
+__global__ void neutron_kernel(unsigned long long* __restrict__ counts, uint64_t n, double width,
+                               double p_scatter, double sigma_t, uint64_t seed) {
+    const uint64_t tid = uint64_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (tid >= n) return;
 
-    uint64_t n_absorption = 0, n_reflection = 0, n_transmission = 0; // fission is excluded
-    uint64_t num_steps = 0;
-    uint64_t k0 = seed & 0xFFFFFFFF;
-    uint64_t k1 = seed >> 32;
-    
-    for (; tid < particle_count; tid += stride) {
-        double x = 0.0;
-        double mu = 1.0;
+    double x = 0.0, mu = 1.0;
+    unsigned long long steps = 0;
+    int outcome;
+    for (;;) {
+        const u4_64 r = philox4x64_10(tid, steps++, 0, 0, seed, 0);
+        double s = -log(uniform64(result.x)) / sigma_t; // Distance
+        x += mu * s; // Free flight
 
-        for (uint32_t collision = 0; ; ++collision) {
-            u4_32 result = philox4x64_10(tid, collision, 0u, 0u, k0, k1);
-
-            // Free flight
-            double s = -log(uniform64(result.x)) / sigma_t; // distance
-            x += mu * s;
-            ++num_steps;
-
-            // Particle transmitted or reflected?
-            if (x >= L)  { ++n_transmission; break; }
-            if (x < 0.0) { ++n_reflection;   break; }
-
-            // Particle absorbed or scattered?
-            if (uniform64(result.y) > p_scatter) { ++n_absorption; break;}
-
-            mu = 2.0*uniform64(result.z) - 1.0;
-        }
+        if (x >= width) { outcome = 0; break; } // Transmission
+        if (x < 0.0)    { outcome = 1; break; } // Reflection
+        if (uniform64(r.y) >= p_scatter) { outcome = 2; break; } // Absorbed/scattered
+        mu = 2.0*uniform64(r.z) - 1.0;
     }
 
-    atomicAdd(&tally[0], n_transmission);
-    atomicAdd(&tally[1], n_reflection);
-    atomicAdd(&tally[2], n_absorption);
-    atomicAdd(steps, num_steps);
+    atomicAdd(&counts[outcome], 1ULL);
+    atomicAdd(&counts[3], steps);
 }
 
 template <typename T>
