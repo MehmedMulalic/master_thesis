@@ -277,52 +277,34 @@ def cupy_dcs(args, kernel_start_event):
 
 def cupy_spectral(args, kernel_start_event):
     """
-    Solve the 3D heat equation using spectral evolution.
+    Solve the 3D heat equation using DCT-II.
     Assumes equal spacing in all three dimensions (dx=dy=dz). Will not work for unequal spacing.
-
     Stability is unconditionally stable for this numerical method.
-
-    1. Transform the initial temperature field to frequency space
-    2. Evolve the frequency modes over time
-    3. Transform back to the spatial domain
     """
 
     from cupyx.scipy.fft import dctn, idctn
 
-    print("")
-    print(f"Grid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]\n")
+    n = args.grid_size
+    print(f"\nGrid size:    [{n}, {n}, {n}]\n")
 
-    def kernel(u0, k_squared, num_steps, alpha, dt):
-        u_hat = dctn(u0)
-        evolution_operator = cp.exp(alpha * k_squared * dt * num_steps)
-        
-        u_hat = cp.multiply(u_hat, evolution_operator, out=u_hat)
-        
-        u_final = idctn(u_hat).real
-        return u_final
+    def solve():
+        C = dctn(u0)
+        eigenvalues = modes[:, None, None] + modes[None, :, None] + modes[None, None, :]
+        eigenvalues *= coeff
+        cp.exp(eigenvalues, out=eigenvalues)
+        C *= eigenvalues
+        del eigenvalues
+
+        return idctn(C)
 
     with nvtx.annotate("CuPy-Spectral: Value Init"):
         u0, dx, num_steps = _init_heat_equation(args, stability=False)
-        dz = dy = dx
-        N = args.grid_size
-
-        # Frequency grid
-        kx = cp.pi * cp.arange(N, dtype=FLOAT_TYPE_ALIAS) / N
-        ky = cp.pi * cp.arange(N, dtype=FLOAT_TYPE_ALIAS) / N
-        kz = cp.pi * cp.arange(N, dtype=FLOAT_TYPE_ALIAS) / N
-        KX = kx[:, None, None] # type: ignore
-        KY = ky[None, :, None] # type: ignore
-        KZ = kz[None, None, :] # type: ignore
-        
-        # Eigenvalues for Neumann BC
-        k_squared = (
-            2.0 * (cp.cos(KX) - 1) / dx**2 +
-            2.0 * (cp.cos(KY) - 1) / dy**2 +
-            2.0 * (cp.cos(KZ) - 1) / dz**2
-        )
+        coeff = 2.0 * ALPHA * DT * num_steps / (dx*dx)
+        k = cp.arange(n, dtype=FLOAT_TYPE_ALIAS)
+        modes = cp.cos(cp.pi * k / n) - 1.0
 
     with nvtx.annotate("CuPy-Spectral: Warm-Up Kernel"):
-        kernel(u0, k_squared, 1, ALPHA, DT)
+        solve()
         cp.cuda.get_current_stream().synchronize()
 
     start, end = cp.cuda.Event(), cp.cuda.Event()
@@ -330,7 +312,7 @@ def cupy_spectral(args, kernel_start_event):
     start.record()
 
     with nvtx.annotate("CuPy-Spectral: Main Kernel"):
-        u_final = kernel(u0, k_squared, num_steps, ALPHA, DT)
+        u_final = solve()
 
     end.record()
     end.synchronize()

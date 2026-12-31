@@ -23,17 +23,6 @@ def axpy_kernel(a, x, y, out):
         out[i] = a * x[i] + y[i]
 
 @cuda.jit
-def compute_k_squared_kernel(KX, KY, KZ, dx, out):
-    i, j, k = cuda.grid(3) # type: ignore
-
-    if i < out.shape[0] and j < out.shape[1] and k < out.shape[2]:
-        out[i, j, k] = (
-            2.0 * (math.cos(KX[i, j, k]) - 1.0) / (dx**2) +
-            2.0 * (math.cos(KY[i, j, k]) - 1.0) / (dx**2) +
-            2.0 * (math.cos(KZ[i, j, k]) - 1.0) / (dx**2)
-        )
-
-@cuda.jit
 def dot_kernel64(x, y, out):
     sh     = cuda.shared.array(TPB, float64)
     tid    = cuda.threadIdx.x
@@ -58,12 +47,6 @@ def dot_kernel64(x, y, out):
 
     if tid == 0:
         cuda.atomic.add(out, 0, sh[0])
-
-@cuda.jit
-def fused_arange_scaled_kernel(N, scale, out):
-    i = cuda.grid(1) # type: ignore
-    if i < N:
-        out[i] = i * scale   
 
 @cuda.jit
 def init_gaussian_kernel(X, Y, Z, u0, A, x0, sigma_initial):
@@ -130,13 +113,6 @@ def axpy(a: float, x, y):
 
     return d_out.copy_to_host()
 
-def compute_k_squared(KX, KY, KZ, dx):
-    d_out = cuda.device_array(KX.shape, dtype=FLOAT_TYPE_ALIAS)
-    bpg = calculate_bpg(KX.shape, TPB_3D)
-    compute_k_squared_kernel[bpg, TPB_3D](KX, KY, KZ, dx, d_out)
-
-    return d_out
-
 def dot(A, B):
     """
     The dot product can be defined naively through two kernels:
@@ -164,15 +140,6 @@ def dot(A, B):
     dot_kernel64[bpg, TPB](A_out, B_out, d_out)
 
     return d_out.copy_to_host()[0]
-
-def fused_arange_scaled(N, scale):
-    """Fused function which mimics `np.arange(N) * scale` on the GPU."""
-    
-    d_out = cuda.device_array(N, dtype=FLOAT_TYPE_ALIAS)
-    bpg = calculate_bpg(N, TPB)
-    fused_arange_scaled_kernel[bpg, TPB](N, scale, d_out)
-    
-    return d_out
 
 def init_gaussian(X, Y, Z, A, x0, sigma_initial):
     """Defines the Gaussian initial condition u0. Assumes x0 = y0 = z0"""

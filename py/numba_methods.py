@@ -322,78 +322,49 @@ def numba_dcs(args, kernel_start_event):
 
     return elapsed, sum_total
 
-def numba_spectral(args, kernel_start_event): #* DONE
+def numba_spectral(args, kernel_start_event):
     """
-    Solve the 3D heat equation using spectral evolution.
-    Uses DCT-II for Neumann boundary conditions.
+    Solve the 3D heat equation using DCT-II.
     Assumes equal spacing in all three dimensions (dx=dy=dz). Will not work for unequal spacing.
-
     Stability is unconditionally stable for this numerical method.
-
-    1. Transform the initial temperature field to frequency space
-    2. Evolve the frequency modes over time
-    3. Transform back to the spatial domain
     """
 
     from cupyx.scipy.fft import dctn, idctn
 
-    print("")
-    print(f"Grid size:    [{args.grid_size}, {args.grid_size}, {args.grid_size}]\n")
+    n = args.grid_size
+    print(f"\nGrid size:    [{n}, {n}, {n}]\n")
 
     @cuda.jit
-    def compute_evolution_operator(k_squared, evolution_operator, alpha, t):
-        i, j, k = cuda.grid(3) # type: ignore
+    def evolution_kernel(C, coeff, n):
+        k, j, i = cuda.grid(3)
+        if i >= n or j >= n or k >= n: return
 
-        if (i < k_squared.shape[0] and
-            j < k_squared.shape[1] and
-            k < k_squared.shape[2]):
+        eigenvalue = ((math.cos(math.pi * i / n) - 1.0) +
+                      (math.cos(math.pi * j / n) - 1.0) +
+                      (math.cos(math.pi * k / n) - 1.0))
+        C[i, j, k] *= math.exp(coeff * eigenvalue)
 
-            evolution_operator[i, j, k] = math.exp(alpha * k_squared[i, j, k] * t)
-
-    @cuda.jit
-    def evolve_kernel(u_hat, evolution_operator):
-        i = cuda.grid(1) # type: ignore
-        if i < u_hat.size:
-            u_hat[i] *= evolution_operator[i]
-
-    def kernel(u, k_squared, num_steps, bpg_3d):
-        u_hat = dctn(u)
-        evolution_operator = cuda.device_array(k_squared.shape, dtype=FLOAT_TYPE_ALIAS)
-        compute_evolution_operator[bpg_3d, TPB_3D](k_squared, evolution_operator, ALPHA, DT*num_steps)
-
-        u_hat_flat = u_hat.ravel()
-        evolution_flat = evolution_operator.ravel()
-
-        bpg = nu.calculate_bpg(u_hat_flat.size, TPB)
-        evolve_kernel[bpg, TPB](u_hat_flat, evolution_flat)
-
-        return idctn(u_hat).real
-
+    def solve():
+        C = dctn(u0)
+        evolution_kernel[blocks, TPB_3D](cuda.as_cuda_array(C), coeff, n)
+        return idctn(C)
 
     with nvtx.annotate("Numba-Spectral: Value Init"):
-        u0, dx, num_steps = init_heat_equation(args, stability=False)
-        u0 = cp.asarray(u0)
-        N = args.grid_size
-
-        # Frequency grid
-        kx = nu.fused_arange_scaled(N, np.pi / N)
-        ky = nu.fused_arange_scaled(N, np.pi / N)
-        kz = nu.fused_arange_scaled(N, np.pi / N)
-        KX, KY, KZ = nu.meshgrid_3d(kx, ky, kz)
-        
-        # Eigenvalues for Neumann BC
-        k_squared = nu.compute_k_squared(KX, KY, KZ, dx)
-        bpg_3d = nu.calculate_bpg(k_squared.shape, TPB_3D)
+        initial, dx, num_steps = init_heat_equation(args, stability=False)
+        u0 = cp.asarray(initial)
+        coeff = 2.0 * ALPHA * DT * num_steps / (dx*dx)
+        blocks = nu.calculate_bpg(u0.shape, TPB_3D)
 
     with nvtx.annotate("Numba-Spectral: Warm-Up Kernel"):
-        kernel(u0, k_squared, 1, bpg_3d)
+        solve()
+        cp.cuda.get_current_stream().synchronize()
 
     start, end = cuda.event(), cuda.event()
     kernel_start_event.set()
     start.record()
 
     with nvtx.annotate("Numba-Spectral: Main Kernel"):
-        u_final = kernel(u0, k_squared, num_steps, bpg_3d)
+        u_final = solve()
 
     end.record()
     end.synchronize()

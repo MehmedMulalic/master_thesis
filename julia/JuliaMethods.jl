@@ -5,7 +5,8 @@ using NVTX, CUDA
 using CUDA.cuSPARSE: CuSparseMatrixCSR
 using Statistics
 using Printf
-using FFTW, Krylov
+using Krylov
+import AcceleratedDCTs
 include("StabilityError.jl")
 
 export julia_monte_carlo, julia_conjugate_gradient, julia_dcs
@@ -305,47 +306,35 @@ Stability is unconditionally stable for this numerical method.
 3. Transform back to the spatial domain
 """
 function julia_spectral(args)
-    @printf("\nGrid size:    [%d, %d, %d]\n\n", args["grid-size"], args["grid-size"], args["grid-size"])
+    n = args["grid-size"]
+    @printf("\nGrid size:    [%d, %d, %d]\n\n", n, n, n)
 
-    function kernel(u0, k_squared, num_steps, alpha, dt)
-        u_hat = dct(u0, (1, 2, 3))
-        evolution_operator = exp.(alpha .* k_squared .* dt)
+    local u0, C, u_final, forward, inverse, coeff, modes
+    NVTX.@range "Julia-Spectral: Value Init" begin
+        u0, dx, num_steps = init_heat_equation(args; stability=false)
+        coeff = 2.0 * ALPHA * DT * num_steps / (dx*dx)
+        k = CuArray(collect(0:n-1))
+        modes = cospi.(k ./ n) .- 1.0
 
-        for _ in 1:num_steps
-            u_hat .*= evolution_operator
-        end
-        
-        u_final = idct(u_hat, (1, 2, 3))
-        return real.(u_final)
+        forward = AcceleratedDCTs.plan_dct(u0)
+        inverse = inv(forward)
+        C = similar(u0)
+        u_final = similar(u0)
     end
 
-
-    NVTX.@range "Julia-Spectral: Value Init" begin
-        u0, dx, num_steps = init_heat_equation(args, stability=false)
-        N = size(u0, 1)
-
-        # Frequency grid
-        kx = pi .* (0:N-1) ./ N
-        ky = pi .* (0:N-1) ./ N
-        kz = pi .* (0:N-1) ./ N
-        KX = reshape(kx, :, 1, 1)
-        KY = reshape(ky, 1, :, 1)
-        KZ = reshape(kz, 1, 1, :)
-        
-        # Eigenvalues for Neumann BC
-        k_squared = (
-            2 .* (cos.(KX) .- 1) ./ dx^2 .+
-            2 .* (cos.(KY) .- 1) ./ dy^2 .+
-            2 .* (cos.(KZ) .- 1) ./ dz^2
-        )
+    function solve!()
+        mul!(C, forward, u0)
+        C .*= exp.(coeff .*
+              (modes .+ reshape(modes, 1, n, 1) .+ reshape(modes, 1, 1, n)))
+        mul!(u_final, inverse, C)
     end
 
     NVTX.@range "Julia-Spectral: Warm-Up Kernel" begin
-        _ = kernel(u0, k_squared, 1, ALPHA, DT)
+        CUDA.@sync solve!()
     end
-    
     NVTX.@range "Julia-Spectral: Main Kernel" begin
-        u_final = kernel(u0, k_squared, num_steps, ALPHA, DT)
+        elapsed = CUDA.@elapsed solve!()
+        @printf("Runtime: %.3f ms\n", 1000 * elapsed)
     end
 
     return sum(u_final)
