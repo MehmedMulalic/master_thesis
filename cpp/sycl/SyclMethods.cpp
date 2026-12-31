@@ -1,31 +1,102 @@
+#include <atomic>
+#include <chrono>
+#include <climits>
+#include <cmath>
+#include <cstdio>
 #include <iostream>
 #include <memory>
 #include <sstream>
-#include <cstdio>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
-#include <chrono>
-#include <cmath>
-#include <string>
 #include <sycl/sycl.hpp>
-
 #include "SyclMethods.hpp"
 #include "SolverMethods.hpp"
 #include "Common.hpp"
+namespace {
+sycl::queue make_queue() {
+    auto on_error = [](sycl::exception_list errors) {
+        for (auto error : errors) std::rethrow_exception(error);
+    };
+    sycl::queue q{sycl::gpu_selector_v, on_error, sycl::property_list{
+        sycl::property::queue::in_order{}, sycl::property::queue::enable_profiling{}}};
+
+    gpu_selector(q.get_device());
+    if (q.get_device().get_info<sycl::info::device::max_work_group_size>() < TPB)
+        throw std::runtime_error("SYCL requires a " + std::to_string(TPB) + "-thread work group");
+    return q;
+}
+
+std::size_t grid_count(std::size_t n) {
+    if (n < 2 || n > INT_MAX / n / n)
+        throw std::invalid_argument("Grid size must be >= 2 and its cube must fit a signed 32-bit index");
+    return n*n*n;
+}
+
+struct FreeUSM { // USM Deleter
+    sycl::queue& q;
+    void operator()(void* p) const {
+        q.wait();
+        sycl::free(p, q);
+    }
+};
+
+template<class T>
+using DevicePtr = std::unique_ptr<T, FreeUSM>;
+
+template<class T>
+DevicePtr<T> allocate(sycl::queue& q, std::size_t count) {
+    auto* p = sycl::malloc_device<T>(count, q);
+    if (!p) throw std::bad_alloc();
+    return DevicePtr<T>(p, FreeUSM{q});
+}
+
+sycl::nd_range<1> work_range(std::size_t count) {
+    return {sycl::range<1>(GET_BLOCKS(count) * TPB), sycl::range<1>(TPB)};
+}
+
+template<class Kernel>
+sycl::event launch(sycl::queue& q, std::size_t count, Kernel kernel) {
+    return q.parallel_for(work_range(count), [=](sycl::nd_item<1> item) {
+        const auto idx = item.get_global_id(0);
+        if (idx < count) kernel(idx);
+    });
+}
+
+double elapsed_ms(sycl::event first, sycl::event last) {
+    last.wait_and_throw();
+    const auto start = first.get_profiling_info<sycl::info::event_profiling::command_start>();
+    const auto end = last.get_profiling_info<sycl::info::event_profiling::command_end>();
+    return (end - start) * 1e-6;
+}
+
+double total_sum(sycl::queue& q, const double* u, std::size_t count) {
+    auto result = allocate<double>(q, 1);
+    auto sum = sycl::reduction(result.get(), sycl::plus<double>(),
+        sycl::property::reduction::initialize_to_identity{});
+    q.parallel_for(work_range(count), sum, [=](sycl::nd_item<1> item, auto& acc) {
+        const auto idx = item.get_global_id(0);
+        if (idx < count) acc += u[idx];
+    });
+    double total;
+    q.memcpy(&total, result.get(), sizeof(total)).wait_and_throw();
+    return total;
+}
+} // namespace
 
 void init_u0(sycl::queue& queue, double* u0, double Lx, int nx, double A, double x0, double sigma_initial) {
-    const int N = nx * nx * nx;
-    const int blocks = GET_BLOCKS(N);
+    const std::size_t N = std::size_t(nx) * nx * nx;
+    const auto blocks = GET_BLOCKS(N);
 
     queue.submit([&](sycl::handler& h) {
         h.parallel_for(
             sycl::nd_range<1>(
-                sycl::range<1>(blocks),
+                sycl::range<1>(blocks * TPB),
                 sycl::range<1>(TPB)
             ),
             [=](sycl::nd_item<1> item) {
-                const int idx = item.get_global_id(0);
+                const auto idx = item.get_global_id(0);
                 if (idx >= N) return;
 
                 const int k = idx % nx;
@@ -89,17 +160,6 @@ HeatParams init_heat_equation(const ParsedArgs& args, sycl::queue& queue, bool s
     params.dx = dx;
     params.d_u0 = d_u0;
     return params;
-}
-
-void spmv(sycl::queue& q, std::size_t N, const CSR& A, const double* x, double* y) {
-    q.parallel_for(sycl::range<1>(N), [=](sycl::id<1> id) {
-        int i = id[0];
-        double sum = 0.0;
-        for (int k = A.row_ptr[i]; k < A.row_ptr[i+1]; ++k)
-            sum += A.val[k] * x[A.col[k]];
-        
-        y[i] = sum;
-    });
 }
 
 double dot(sycl::queue& q, std::size_t N, const double* A, const double* B) {
@@ -172,90 +232,48 @@ int cg(sycl::queue& q, int maxiter) {
 
     return 0;
 }
-
-// float mc_kernel(sycl::queue& q, std::uint64_t seed, std::size_t N,
-//                 std::size_t d, float bound, double* kernel_ms) {
-//     float* sum = sycl::malloc_device<float>(1, q);
-
-//     sycl::event ev = q.submit([&](sycl::handler& h) {
-//         auto reduction = sycl::reduction(
-//             sum, sycl::plus<float>(),
-//             sycl::property::reduction::initialize_to_identity{}
-//         );
-        
-//         h.parallel_for(
-//             sycl::range<1>(N), reduction,
-//             [=](sycl::id<1> id, auto& reducer) {
-//                 std::uint64_t state = splitmix64(seed + id[0] * 0x9E3779B97F4A7C15ULL);
-
-//                 float sq_norm = 0.0f;
-//                 for (std::size_t i = 0; i < d; ++i) {
-//                     state = splitmix64(state);
-//                     float u = next_float(state);
-//                     float v = -bound + 2.0f * bound * u;
-//                     sq_norm += v * v;
-//                 }
-
-//                 acc += sycl::exp(-sq_norm);
-//             }
-//         );
-//     });
-//     ev.wait();
-
-//     auto t_start = ev.get_profiling_info<sycl::info::event_profiling::command_start>();
-//     auto t_end = ev.get_profiling_info<sycl::info::event_profiling::command_end>();
-//     *kernel_ms = static_cast<double>(t_end - t_start) * 1e-6;
-
-//     float host_sum = 0.0f;
-//     q.memcpy(&host_sum, sum, sizeof(float)).wait();
-//     sycl::free(sum, q);
-
-//     float mean = host_sum / static_cast<float>(N);
-//     float volume = std::pow(2.0f * bound, static_cast<float>(d));
-//     return volume * mean;
-// }
-
 /*
-* Monte Carlo integration of the Gaussian integral.
-* The theoretical value should converge to pi ** (d / 2) as N approaches infinity.
-* 1. Draw samples
-* 2. Normalization
-* 3. Evaluate f(x_i)
-* 4. MC estimator
+* Monte Carlo
 */
-double sycl_monte_carlo(const ParsedArgs& args) {
-    // std::cout << "\nProblem size N:     " << args.N;
-    // std::cout << "Dimension d:        " << args.d;
+SlabResult sycl_monte_carlo(const ParsedArgs& args) {
+    auto q = make_queue();
+    if (!q.get_device().has(sycl::aspect::atomic64))
+        throw std::runtime_error("The Monte Carlo method requires 64-bit atomics");
 
-    // sycl::queue q{
-    //     sycl::gpu_selector_v,
-    //     sycl::property_list{sycl::property::queue::enable_profiling{}}
-    // };
+    const auto particle_count = args.particle_count;
+    const auto seed = args.seed;
+    const double domain = args.domain, sigma_t = args.sigma_t, p_scatter = args.p_scatter;
+    auto storage = allocate<uint64_t>(q, 4);
+    auto* counts = storage.get();
+    auto simulate = [&]() {
+        q.memset(counts, 0, 4 * sizeof(uint64_t));
+        return launch(q, particle_count, [=](std::size_t tid) {
+            double x = 0.0, mu = 1.0;
+            uint64_t steps = 0;
+            int outcome;
+            for (;;) {
+                const auto r = philox4x64_10(tid, steps++, 0, 0, seed, 0);
+                const auto s = (-sycl::log(1.0 - uniform64(r.x)) / sigma_t); // Distance
+                x += mu * s; // Free flight
 
-    // int err = gpu_selector(q);
-    // if (err) {
-    //     std::exit(EXIT_FAILURE);
-    // }
+                if (x >= domain) { outcome = 0; break; } // Transmission
+                if (x < 0.0) { outcome = 1; break; } // Reflection
+                if (uniform64(r.y) >= p_scatter) { outcome = 2; break; } // Absorbed/scattered
+                mu = 2.0*uniform64(r.z) - 1.0;
+            }
 
-    // double warmup_ms = 0.0;
-    // (void)mc_kernel(q, 42, args.N, args.d, args.bound, &warmup_ms);
-    // q.wait();
-
-    // double kernel_ms = 0.0;
-    // auto start = std::chrono::steady_clock::now();
-    // float I_estimate = mc_kernel(q, 42, args.N, args.d, args.bound, &kernel_ms);
-    // auto end = std::chrono::steady_clock::now();
-
-    // double framework_ms = std::chrono::duration<double, std::milli>(end - start).count();
-
-    // std::printf("Estimate:          %.6f\n", I_estimate);
-    // std::printf("Kernel time:       %.6f ms\n", kernel_ms);
-    // std::printf("Framework time:    %.6f ms\n", framework_ms);
-    return 0;
-}
-
-double cg_kernel() {
-    return 0;
+            using Atomic = sycl::atomic_ref<uint64_t, sycl::memory_order::relaxed,
+                sycl::memory_scope::device, sycl::access::address_space::global_space>;
+            Atomic(counts[outcome]).fetch_add(uint64_t{1});
+            Atomic(counts[3]).fetch_add(steps);
+        });
+    };
+    simulate().wait_and_throw(); // warm up
+    auto event = simulate(); // main
+    const double ms = elapsed_ms(event, event);
+    uint64_t host[4];
+    q.memcpy(host, counts, sizeof(host)).wait_and_throw();
+    return {host[0], host[1], host[2], host[3], ms};
 }
 
 /*
@@ -351,8 +369,6 @@ double sycl_conjugate_gradient(const ParsedArgs& args) {
     // return passed ? 0 : 1;
 }
 
-float dcs_kernel() {}
-
 /*
 * Implementation of the Direct Coulomb Summation.
 * Defines atoms as an array of [x, y, z, q] where x, y, z are the position and q is the charge.
@@ -360,40 +376,45 @@ float dcs_kernel() {}
 * 2. Calculate U = k_e * (Ei qi/ri)
 */
 double sycl_dcs(const ParsedArgs& args) {
-    // std::printf("\nGrid size:              [%d, %d, %d]\n", args.grid_size, args.grid_size, args.grid_size);
-    // std::printf("Amount of particles:    %d\n", args.particle_count);
+    const std::size_t n = args.grid_size, count = grid_count(n);
+    const std::size_t particles = args.particle_count;
+    std::printf("\n");
+    std::printf("Grid size:              [%zu, %zu, %zu]\n", n, n, n);
+    std::printf("Amount of particles:    %zu\n", particles);
 
-    // sycl::queue q{
-    //     sycl::gpu_selector_v,
-    //     sycl::property_list{sycl::property::queue::enable_profiling{}}
-    // };
+    auto q = make_queue();
+    struct Atom { double x, y, z, q; };
+    auto storage = allocate<Atom>(q, particles);
+    auto potential = allocate<double>(q, count);
+    auto* atoms = storage.get();
+    auto* U = potential.get();
+    const auto seed = args.seed;
 
-    // int err = gpu_selector(q);
-    // if (err) {
-    //     std::exit(EXIT_FAILURE);
-    // }
+    launch(q, particles, [=](std::size_t p) { // Fill atoms
+        const auto a = philox_atom64(p, n, seed, 0);
+        atoms[p] = {double(a.x), double(a.y), double(a.z), a.q};
+    });
 
-    // double warmup_ms = 0.0;
-    // (void)dcs_kernel();
-    // q.wait();
+    auto solve = [&]() {
+        return launch(q, count, [=](std::size_t idx) {
+            const double x = idx % n, y = (idx / n) % n, z = idx / (n*n);
+            double sum = 0.0;
+            for (std::size_t p = 0; p < particles; ++p) {
+                const double dx = x - atoms[p].x;
+                const double dy = y - atoms[p].y;
+                const double dz = z - atoms[p].z;
+                const double r2 = dx*dx + dy*dy + dz*dz;
+                if (r2 > 0.0) sum += atoms[p].q / sycl::sqrt(r2);
+            }
+            U[idx] = K_E * sum;
+        });
+    };
+    solve().wait_and_throw();
 
-    // double kernel_ms = 0.0;
-    // auto start = std::chrono::steady_clock::now();
-    // float q = dcs_kernel();
-    // auto end = std::chrono::steady_clock::now();
-
-    // double framework_ms = std::chrono::duration<double, std::milli>(end - start).count();
-
-    // std::printf("Estimate:          %.6f\n", q);
-    // std::printf("Kernel time:       %.6f ms\n", kernel_ms);
-    // std::printf("Framework time:    %.6f ms\n", framework_ms);
-    return 0;
+    auto event = solve();
+    std::printf("Runtime: %.3f ms\n", elapsed_ms(event, event));
+    return total_sum(q, U, count);
 }
-
-float spectral_kernel() {}
-
-/*
-*/
 double sycl_spectral(const ParsedArgs& args) {
     // std::printf("\nGrid size:          [%d, %d, %d]", args.grid_size, args.grid_size, args.grid_size);
 
@@ -492,6 +513,7 @@ double sycl_spmv(const ParsedArgs& args) {
 }
 
 /*
+* Stencil
 */
 double sycl_stencil(const ParsedArgs& args) {
     const std::size_t n = args.grid_size;
@@ -504,7 +526,7 @@ double sycl_stencil(const ParsedArgs& args) {
     gpu_selector(device);
 
 
-    const std::size_t elementCount = n * n * n;
+    const std::size_t elementCount = grid_count(n);
     const HeatParams params = init_heat_equation(args, q);
     const double coeff = ALPHA * DT / (params.dx*params.dx);
 

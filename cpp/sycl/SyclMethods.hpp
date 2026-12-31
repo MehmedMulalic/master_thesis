@@ -5,6 +5,8 @@
 
 #include <sycl/sycl.hpp>
 #include <chrono>
+#include <iostream>
+#include <stdexcept>
 #include "Common.hpp"
 #include "Philox.cuh"
 
@@ -31,9 +33,9 @@ inline void gpu_selector(const sycl::device& device) {
     if (!device.has(sycl::aspect::gpu))
         throw std::runtime_error("No GPU device available");
     if (!device.has(sycl::aspect::fp64))
-        throw std::runtime_error("Stencil requires an FP64 GPU");
+        throw std::runtime_error("SYCL requires an FP64 GPU");
     if (!device.has(sycl::aspect::usm_device_allocations))
-        throw std::runtime_error("Stencil requires device USM");
+        throw std::runtime_error("SYCL requires device USM");
 
     std::cout << "Running on " << device.get_info<sycl::info::device::name>() << std::endl;
 }

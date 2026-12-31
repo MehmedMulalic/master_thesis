@@ -17,7 +17,7 @@ double cuda_spectral(const ParsedArgs &args);
 double cuda_spmv(const ParsedArgs &args);
 double cuda_stencil(const ParsedArgs &args);
 
-double sycl_monte_carlo(const ParsedArgs& args);
+SlabResult sycl_monte_carlo(const ParsedArgs& args);
 double sycl_conjugate_gradient(const ParsedArgs& args);
 double sycl_dcs(const ParsedArgs& args);
 double sycl_spectral(const ParsedArgs& args);
