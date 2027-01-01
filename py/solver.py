@@ -51,7 +51,7 @@ def parse_args(argv=None):
     parser.add_argument("--tol", type=float, default=1e-10, help="CG relative tolerance.")
 
     parser.add_argument("--grid-size", type=int, help="Points per axis for DCS or heat.")
-    parser.add_argument("--t-final", type=float, default=5.0, help="Heat simulation duration in minutes.")
+    parser.add_argument("--t-final", type=float, default=2.0, help="Heat simulation duration in minutes.")
 
     parser.add_argument("--particle-count", type=int, default=5_000, help="Number of particles for MC or DCS.")
     parser.add_argument("--domain", type=float, default=1.0, help="MC domain.")

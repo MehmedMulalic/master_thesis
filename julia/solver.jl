@@ -59,7 +59,7 @@ function parse_cli(argv=ARGS)
             help = "Points per axis for DCS or heat."
         "--t-final"
             arg_type = Float64
-            default = 5.0
+            default = 2.0
             range_tester = x -> 0 < x < Inf
             help = "Heat simulation duration in minutes."
 
