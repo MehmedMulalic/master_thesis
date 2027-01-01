@@ -151,7 +151,7 @@ HeatParams init_heat_equation(const ParsedArgs& args, bool stability=true) {
     return params;
 }
 
-SlabResult cuda_monte_carlo(const ParsedArgs &args) {
+MethodResult cuda_monte_carlo(const ParsedArgs &args) {
     nvtxRangePushA("CUDA-MC: Value Init");
         const int blocks = GET_BLOCKS(args.particle_count);
         unsigned long long host[4], *counts;
@@ -165,7 +165,10 @@ SlabResult cuda_monte_carlo(const ParsedArgs &args) {
     for (int run = 0; run < 2; ++run) {
         CHECK_CUDA(cudaMemset(counts, 0, sizeof(host)));
         nvtxRangePushA(run ? "CUDA-MC: Main Kernel" : "CUDA-MC: Warm-Up Kernel");
-            if (run) CHECK_CUDA(cudaEventRecord(start));
+            if (run) {
+                begin_measurement();
+                CHECK_CUDA(cudaEventRecord(start));
+            }
             neutron_kernel<<<blocks, TPB>>>(counts, args.particle_count, args.domain,
                                             args.p_scatter, args.sigma_t, args.seed);
             CHECK_CUDA_KERNEL();
@@ -173,6 +176,7 @@ SlabResult cuda_monte_carlo(const ParsedArgs &args) {
             CHECK_CUDA(cudaEventSynchronize(end));
         nvtxRangePop();
     }
+    end_measurement();
 
     float elapsed_ms;
     CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start, end));
@@ -181,10 +185,10 @@ SlabResult cuda_monte_carlo(const ParsedArgs &args) {
     CHECK_CUDA(cudaEventDestroy(start));
     CHECK_CUDA(cudaEventDestroy(end));
     CHECK_CUDA(cudaFree(counts));
-    return {host[0], host[1], host[2], host[3], elapsed_ms};
+    return {elapsed_ms, SlabResult{host[0], host[1], host[2], host[3]}};
 }
 
-double cuda_conjugate_gradient(const ParsedArgs &args) {
+MethodResult cuda_conjugate_gradient(const ParsedArgs &args) {
     nvtxRangePushA("CUDA-CG: Value Init");
     nvtxRangePop();
 
@@ -196,7 +200,7 @@ double cuda_conjugate_gradient(const ParsedArgs &args) {
     return 0;
 }
 
-double cuda_dcs(const ParsedArgs &args) {
+MethodResult cuda_dcs(const ParsedArgs &args) {
     nvtxRangePushA("CUDA-DCS: Value Init");
         const int result_size = grid_count(args.grid_size);
 
@@ -222,16 +226,17 @@ double cuda_dcs(const ParsedArgs &args) {
     CHECK_CUDA(cudaEventCreate(&end));
 
     nvtxRangePushA("CUDA-DCS: Main Kernel");
+        begin_measurement();
         CHECK_CUDA(cudaEventRecord(start));
         dcs_kernel<<<result_blocks, TPB>>>(d_atoms, d_results, args.particle_count, args.grid_size);
         CHECK_CUDA_KERNEL();
         CHECK_CUDA(cudaEventRecord(end));
         CHECK_CUDA(cudaEventSynchronize(end));
+        end_measurement();
     nvtxRangePop();
 
     float elapsed_ms;
     CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start, end));
-    printf("Runtime: %.3f ms\n", elapsed_ms);
     double result = get_sum(d_results, result_size);
     
     CHECK_CUDA(cudaEventDestroy(start));
@@ -239,7 +244,7 @@ double cuda_dcs(const ParsedArgs &args) {
     CHECK_CUDA(cudaFree(d_atoms));
     CHECK_CUDA(cudaFree(d_results));
 
-    return result;
+    return {elapsed_ms, result};
 }
 
 /* NOTES
@@ -248,7 +253,7 @@ double cuda_dcs(const ParsedArgs &args) {
 * nesto sto dodje vec uz cupy
 * oboje su generalno sitnice
 */
-double cuda_spectral(const ParsedArgs &args) {
+MethodResult cuda_spectral(const ParsedArgs &args) {
 
     printf("\nGrid size:    [%d, %d, %d]\n\n", args.grid_size, args.grid_size, args.grid_size);
     
@@ -292,15 +297,16 @@ double cuda_spectral(const ParsedArgs &args) {
     CHECK_CUDA(cudaEventCreate(&start));
     CHECK_CUDA(cudaEventCreate(&end));
     nvtxRangePushA("CUDA-Spectral: Main Kernel");
+        begin_measurement();
         CHECK_CUDA(cudaEventRecord(start));
         solve();
         CHECK_CUDA(cudaEventRecord(end));
         CHECK_CUDA(cudaEventSynchronize(end));
+        end_measurement();
     nvtxRangePop();
 
     float elapsed_ms;
     CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start, end));
-    printf("Runtime: %.3f ms\n", elapsed_ms);
     double result = get_sum(d_C, elementCount);
 
     CHECK_CUDA(cudaEventDestroy(start));
@@ -312,7 +318,7 @@ double cuda_spectral(const ParsedArgs &args) {
     CHECK_CUDA(cudaFree(d_C));
     CHECK_CUDA(cudaFree(d_V));
 
-    return result;
+    return {elapsed_ms, result};
 }
 
 /*
@@ -324,7 +330,7 @@ double cuda_spectral(const ParsedArgs &args) {
 
  * Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
 */
-double cuda_spmv(const ParsedArgs &args) {
+MethodResult cuda_spmv(const ParsedArgs &args) {
 
     printf("\nGrid size:    [%d, %d, %d]\n\n", args.grid_size, args.grid_size, args.grid_size);
 
@@ -406,6 +412,7 @@ double cuda_spmv(const ParsedArgs &args) {
     CHECK_CUDA(cudaEventCreate(&start));
     CHECK_CUDA(cudaEventCreate(&end));
     nvtxRangePushA("CUDA-SpMV: Main Kernel");
+        begin_measurement();
         CHECK_CUDA(cudaEventRecord(start));
         for (int i = 0; i < params.num_steps; ++i) {
             CHECK_CUSPARSE(cusparseSpMV(
@@ -420,11 +427,11 @@ double cuda_spmv(const ParsedArgs &args) {
         }
         CHECK_CUDA(cudaEventRecord(end));
         CHECK_CUDA(cudaEventSynchronize(end));
+        end_measurement();
     nvtxRangePop();
 
     float elapsed_ms;
     CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start, end));
-    printf("Runtime: %.3f ms\n", elapsed_ms);
     
     double result = get_sum(d_inX, N);
     
@@ -442,7 +449,7 @@ double cuda_spmv(const ParsedArgs &args) {
     CHECK_CUDA(cudaFree(d_csrValues));
     if (dBuffer) CHECK_CUDA(cudaFree(dBuffer));
     
-    return result;
+    return {elapsed_ms, result};
 }
 
 /*
@@ -452,7 +459,7 @@ double cuda_spmv(const ParsedArgs &args) {
  * Stability, for equal spacing, is defined as r = alpha*dt / spacing^2 for which, in 3D, must be r <= 1/6.
  * Uses the 'reflect' mode as per defined Neumann boundary condition.
 */
-double cuda_stencil(const ParsedArgs &args) {
+MethodResult cuda_stencil(const ParsedArgs &args) {
 
     printf("\nGrid size:    [%d, %d, %d]\n\n", args.grid_size, args.grid_size, args.grid_size);
     
@@ -479,6 +486,7 @@ double cuda_stencil(const ParsedArgs &args) {
     CHECK_CUDA(cudaEventCreate(&end));
 
     nvtxRangePushA("CUDA-Stencil: Main Kernel");
+        begin_measurement();
         CHECK_CUDA(cudaEventRecord(start));
         for (int step = 0; step < params.num_steps; ++step) {
             stencil_kernel<<<blocks, TPB_3D>>>(params.d_u0, dU_step, args.grid_size, coeff);
@@ -488,11 +496,11 @@ double cuda_stencil(const ParsedArgs &args) {
         }
         CHECK_CUDA(cudaEventRecord(end));
         CHECK_CUDA(cudaEventSynchronize(end));
+        end_measurement();
     nvtxRangePop();
 
     float elapsed_ms;
     CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start, end));
-    printf("Runtime: %.3f ms\n", elapsed_ms);
     double result = get_sum(params.d_u0, elementCount);
     
     CHECK_CUDA(cudaEventDestroy(start));
@@ -500,5 +508,5 @@ double cuda_stencil(const ParsedArgs &args) {
     CHECK_CUDA(cudaFree(params.d_u0));
     CHECK_CUDA(cudaFree(dU_step));
 
-    return result;
+    return {elapsed_ms, result};
 }

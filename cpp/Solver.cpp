@@ -1,15 +1,17 @@
-#include <cmath>
-#include <atomic>
-#include <chrono>
 #include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
-#include <thread>
+#include <unistd.h>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -21,28 +23,26 @@
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/stdout_sinks.h>
 #include <spdlog/sinks/basic_file_sink.h>
-
 #include "SolverMethods.hpp"
 #include "Common.hpp"
 
+constexpr auto LOG_FILE = "CppSolver.log";
 constexpr std::chrono::milliseconds MONITOR_INTERVAL{10};
 
-using Result = std::variant<double, SlabResult>;
-using WorkloadFn = std::function<Result(const ParsedArgs&)>;
+using WorkloadFn = std::function<MethodResult(const ParsedArgs&)>;
 
-struct Method {
-    const char* name;
-    WorkloadFn cuda;
-    WorkloadFn sycl;
+const std::unordered_map<std::string, std::string> FRAMEWORKS = {
+    {"cuda", "CUDA"},
+    {"sycl", "SYCL"}
 };
 
-const std::unordered_map<std::string, Method> methods = {
-    {"mc",       {"Monte Carlo", cuda_monte_carlo, sycl_monte_carlo}},
-    {"cg",       {"Conjugate Gradient", cuda_conjugate_gradient, sycl_conjugate_gradient}},
-    {"dcs",      {"Direct Coulomb Summation", cuda_dcs, sycl_dcs}},
-    {"spectral", {"Spectral", cuda_spectral, sycl_spectral}},
-    {"spmv",     {"Sparse Matrix-Vector Multiplication", cuda_spmv, sycl_spmv}},
-    {"stencil",  {"Stencil", cuda_stencil, sycl_stencil}}
+const std::unordered_map<std::string, std::string> NUM_METHOD = {
+    {"mc",       "Monte Carlo"},
+    {"cg",       "Conjugate Gradient"},
+    {"dcs",      "Direct Coulomb Summation"},
+    {"spectral", "Spectral"},
+    {"spmv",     "Sparse Matrix-Vector Multiplication"},
+    {"stencil",  "Stencil"}
 };
 
 inline void init_logging(const std::string& log_file) {
@@ -62,9 +62,9 @@ ParsedArgs parse_args(int argc, char** argv) {
     ParsedArgs args;
 
     parser.add_option("--framework", args.framework)->required()
-        ->check(CLI::IsMember({"cuda", "sycl"}));
+        ->check(CLI::IsMember(FRAMEWORKS));
     parser.add_option("--workload", args.workload)->required()
-        ->check(CLI::IsMember({"mc", "cg", "dcs", "spectral", "spmv", "stencil"}));
+        ->check(CLI::IsMember(NUM_METHOD));
     parser.add_option("--seed", args.seed, "Unsigned 64-bit Philox seed.")
         ->check(CLI::NonNegativeNumber)->capture_default_str();
 
@@ -85,23 +85,56 @@ ParsedArgs parse_args(int argc, char** argv) {
 
     try {
         parser.parse(argc, argv);
-        auto positive = [](const char* option, double value) {
+        for (const auto& [flag, value] : {
+            std::pair{"--tol", args.tol}, std::pair{"--t-final", args.t_final},
+            std::pair{"--domain", args.domain}, std::pair{"--sigma-t", args.sigma_t}
+        }) {
             if (!std::isfinite(value) || value <= 0)
-                throw CLI::ValidationError(option, "must be finite and positive");
-        };
-        positive("--tol", args.tol);
-        positive("--t-final", args.t_final);
-        positive("--domain", args.domain);
-        positive("--sigma-t", args.sigma_t);
+                throw CLI::ValidationError(flag, "must be finite and positive");
+        }
 
         if (!(args.p_scatter >= 0 && args.p_scatter <= 1))
             throw CLI::ValidationError("--p-scatter", "must be between 0 and 1");
-        if ((args.workload == "dcs" || args.workload == "stencil" || args.workload == "spmv" || args.workload == "spectral") && args.grid_size < 2)
+        if ((args.workload == "dcs" || args.workload == "stencil" ||
+             args.workload == "spmv" || args.workload == "spectral") && args.grid_size < 2)
             throw CLI::ValidationError("--grid-size", "must be at least 2");
     } catch (const CLI::ParseError &e) {
         std::exit(parser.exit(e));
     }
     return args;
+}
+
+const WorkloadFn& framework_implementation(const ParsedArgs& args) {
+    static const std::unordered_map<std::string, WorkloadFn> cuda_methods = {
+        {"mc", cuda_monte_carlo},
+        {"cg", cuda_conjugate_gradient},
+        {"dcs", cuda_dcs},
+        {"spectral", cuda_spectral},
+        {"spmv", cuda_spmv},
+        {"stencil", cuda_stencil}
+    };
+    static const std::unordered_map<std::string, WorkloadFn> sycl_methods = {
+        {"mc", sycl_monte_carlo},
+        {"cg", sycl_conjugate_gradient},
+        {"dcs", sycl_dcs},
+        {"spectral", sycl_spectral},
+        {"spmv", sycl_spmv},
+        {"stencil", sycl_stencil}
+    };
+    const auto& workload_map = args.framework == "cuda" ? cuda_methods : sycl_methods;
+    return workload_map.at(args.workload);
+}
+
+struct WorkloadResult {
+    double runtime_ms;
+    uint32_t particle_count;
+    Result result;
+};
+
+WorkloadResult workload(const ParsedArgs& args) {
+    const auto& implementation = framework_implementation(args);
+    const auto [runtime_ms, result] = implementation(args);
+    return {runtime_ms, args.particle_count, result};
 }
 
 void check_nvml(nvmlReturn_t status, const char* operation) {
@@ -127,18 +160,20 @@ struct Summary {
     unsigned int gpu_max = 0, mem_max = 0;
     double gpu_sum = 0.0, mem_sum = 0.0;
     double power_max = 0.0, power_sum = 0.0;
-
-    void print() const {
-        if (samples == 0) {
-            spdlog::warn("Workload finished before the first GPU sample");
-            return;
-        }
-        spdlog::info("GPU summary ({} samples)", samples);
-        spdlog::info("GPU utilization     : max {}%, avg {:.2f}%", gpu_max, gpu_sum / samples);
-        spdlog::info("Memory utilization  : max {}%, avg {:.2f}%", mem_max, mem_sum / samples);
-        spdlog::info("Power               : max {:.2f} W, avg {:.2f} W", power_max, power_sum / samples);
-    }
 };
+
+namespace {
+std::mutex sampling_mutex;
+std::condition_variable sampling_changed;
+bool measuring = false;
+}
+
+void print_gpu(double gpu, const nvmlMemory_t& mem) {
+    constexpr double gb = 1024.0 * 1024 * 1024;
+    std::printf("\rGPU: %3.1f%% | VRAM: %.2f/%.2f GB (%.1f%%)",
+                gpu, mem.used / gb, mem.total / gb, 100.0 * mem.used / mem.total);
+    std::fflush(stdout);
+}
 
 class GpuMonitor {
 public:
@@ -147,7 +182,7 @@ public:
 
     GpuMonitor() = default;
     ~GpuMonitor() {
-        stop_flag_ = true;
+        request_stop();
         if (worker_.valid()) worker_.wait();
         if (!nvml_initialized_) return;
         const auto status = nvmlShutdown();
@@ -158,29 +193,44 @@ public:
     void start(const std::string& bus_id) {
         std::promise<void> ready;
         auto ready_future = ready.get_future();
-        worker_ = std::async(std::launch::async, &GpuMonitor::run, this, bus_id, std::move(ready));
+        worker_ = std::async(std::launch::async, &GpuMonitor::monitor_gpu, this, bus_id, std::move(ready));
         if (ready_future.wait_for(std::chrono::seconds(30)) == std::future_status::timeout) {
             spdlog::error("GPU monitor initialization timed out after 30 seconds");
             spdlog::default_logger()->flush();
             std::_Exit(EXIT_FAILURE);
         }
-        ready_future.get(); // Wait until warm-up summary finishes
+        ready_future.get(); // Wait for monitor init
     }
 
     Summary stop() {
-        stop_flag_ = true;
-        return worker_.get(); 
+        request_stop();
+        if (worker_.wait_for(std::chrono::seconds(30)) == std::future_status::timeout) {
+            spdlog::error("GPU monitor failed to stop");
+            spdlog::default_logger()->flush();
+            std::_Exit(EXIT_FAILURE);
+        }
+        return worker_.get();
     }
 
 private:
+    void request_stop() {
+        {
+            std::lock_guard lock(sampling_mutex);
+            stop_flag_ = true;
+        }
+        sampling_changed.notify_one();
+    }
+
     struct Sample {
         nvmlUtilization_t util{};
+        nvmlMemory_t mem{};
         unsigned int power_mw = 0;
     };
 
     Sample sample() const {
         Sample s;
         check_nvml(nvmlDeviceGetUtilizationRates(handle_, &s.util), "nvmlDeviceGetUtilizationRates");
+        check_nvml(nvmlDeviceGetMemoryInfo(handle_, &s.mem), "nvmlDeviceGetMemoryInfo");
         check_nvml(nvmlDeviceGetPowerUsage(handle_, &s.power_mw), "nvmlDeviceGetPowerUsage");
         return s;
     }
@@ -201,7 +251,7 @@ private:
         sample(); // Exclude the warm-up sample
     }
 
-    Summary run(const std::string& bus_id, std::promise<void> ready) {
+    Summary monitor_gpu(const std::string& bus_id, std::promise<void> ready) {
         try {
             initialize(bus_id);
         } catch (...) {
@@ -209,10 +259,18 @@ private:
             throw;
         }
         ready.set_value();
-
         Summary summary;
-        while (!stop_flag_) {
+
+        // Wait until kernel starts then gather samples
+        std::unique_lock lock(sampling_mutex);
+        sampling_changed.wait(lock, [this] { return measuring || stop_flag_; });
+
+        while (measuring && !stop_flag_) {
+            lock.unlock();
             const Sample s = sample();
+            lock.lock();
+            if (!measuring || stop_flag_) break;
+
             const double watts = s.power_mw / 1000.0;
             ++summary.samples;
             summary.gpu_max = std::max(summary.gpu_max, s.util.gpu);
@@ -221,43 +279,91 @@ private:
             summary.gpu_sum += s.util.gpu;
             summary.mem_sum += s.util.memory;
             summary.power_sum += watts;
-            std::this_thread::sleep_for(MONITOR_INTERVAL);
+
+            lock.unlock();
+            print_gpu(s.util.gpu, s.mem);
+            lock.lock();
+            sampling_changed.wait_for(lock, MONITOR_INTERVAL,
+                                      [this] { return !measuring || stop_flag_; });
         }
         return summary;
     }
 
     bool nvml_initialized_ = false;
     nvmlDevice_t handle_{};
-    std::atomic<bool> stop_flag_{false};
+    bool stop_flag_ = false;
     std::future<Summary> worker_;
 };
 
-void report_result(const Result& result, const ParsedArgs& args) {
+void begin_measurement() {
+    {
+        std::lock_guard lock(sampling_mutex);
+        measuring = true;
+    }
+    sampling_changed.notify_one();
+}
+
+void end_measurement() {
+    {
+        std::lock_guard lock(sampling_mutex);
+        measuring = false;
+    }
+    sampling_changed.notify_one();
+}
+
+void print_summary(const Summary& message) {
+    const auto n = message.samples;
+    spdlog::info("GPU Summary ({} samples)", n);
+    if (!n) return;
+
+    spdlog::info("");
+    spdlog::info("Max GPU Utilization     :    {:.2f}%", double(message.gpu_max));
+    spdlog::info("Avg GPU Utilization     :    {:.2f}%", message.gpu_sum / n);
+    spdlog::info("Max Memory Utilization  :    {:.2f}%", double(message.mem_max));
+    spdlog::info("Avg Memory Utilization  :    {:.2f}%", message.mem_sum / n);
+    spdlog::info("Max Power               :    {:.2f} W", message.power_max);
+    spdlog::info("Avg Power               :    {:.2f} W", message.power_sum / n);
+}
+
+void print_workload(const WorkloadResult& message) {
+    std::printf("\r%100s\r", "");
+    spdlog::info("");
+
+    const double runtime = message.runtime_ms;
+    if (!std::isfinite(runtime) || runtime < 0)
+        throw std::runtime_error("Invalid GPU runtime");
+    spdlog::info("  * Runtime: {:.17g} ms", runtime);
+
+    const auto& result = message.result;
     if (const auto* slab = std::get_if<SlabResult>(&result)) {
-        const auto n = args.particle_count;
+        const auto n = message.particle_count;
         if (slab->transmitted + slab->reflected + slab->absorbed != n || slab->steps < n)
             throw std::runtime_error("Invalid slab tallies");
 
-        spdlog::info("Runtime: {:.3f} ms", slab->runtime_ms);
         spdlog::info("transmitted={} reflected={} absorbed={} steps={}",
                      slab->transmitted, slab->reflected, slab->absorbed, slab->steps);
         spdlog::info("Result (transmission probability): {:.17g}", double(slab->transmitted) / n);
     } else {
-        if (!std::isfinite(std::get<double>(result))) throw std::runtime_error("Non-finite result");
-        spdlog::info("Result: {:.17g}", std::get<double>(result));
+        const auto value = std::get<double>(result);
+        if (!std::isfinite(value)) throw std::runtime_error("Non-finite result");
+        spdlog::info("  * Result: {:.17g}", value);
     }
+    spdlog::info("");
 }
 
 int main(int argc, char** argv) {
     try {
         const ParsedArgs args = parse_args(argc, argv);
-        const Method& method = methods.at(args.workload);
-        const WorkloadFn workload = args.framework == "cuda" ? method.cuda : method.sycl;
-        init_logging("CppSolver.log");
+        init_logging(LOG_FILE);
 
+        spdlog::info("");
         spdlog::info("{}", std::string(40, '#'));
-        spdlog::info("Framework       : {}", args.framework);
-        spdlog::info("Workload        : {}\n", method.name);
+        spdlog::info("Framework       : {}", FRAMEWORKS.at(args.framework));
+        spdlog::info("Workload        : {}\n", NUM_METHOD.at(args.workload));
+        spdlog::info("Parameters: framework={}, workload={}, seed={}, N={}, maxiter={}, tol={}, "
+                     "grid_size={}, t_final={}, particle_count={}, domain={}, sigma_t={}, p_scatter={}",
+                     args.framework, args.workload, args.seed, args.N, args.maxiter, args.tol,
+                     args.grid_size, args.t_final, args.particle_count, args.domain, args.sigma_t, args.p_scatter);
 
         GpuMonitor monitor;
         const auto bus_id = cuda_bus_id();
@@ -265,11 +371,12 @@ int main(int argc, char** argv) {
             spdlog::warn("Monitoring CUDA device {}. SYCL selects its GPU independently.", bus_id);
 
         monitor.start(bus_id);
-        const Result result = workload(args);
-        const Summary summary = monitor.stop();
+        spdlog::info("Workload PID      : {}", getpid());
 
-        report_result(result, args);
-        summary.print();
+        const WorkloadResult message = workload(args);
+        const Summary summary = monitor.stop();
+        print_workload(message);
+        print_summary(summary);
         return EXIT_SUCCESS;
     } catch (const std::exception& e) {
         spdlog::error("Solver failed: {}", e.what());

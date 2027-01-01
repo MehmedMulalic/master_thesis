@@ -12,12 +12,17 @@ include("StabilityError.jl")
 export julia_monte_carlo, julia_conjugate_gradient, julia_dcs
 export julia_spectral, julia_spmv, julia_stencil
 
-const FloatTypeAlias = Float64
-const IntegerTypeAlias = Int32
+const measurement_started = Base.Event()
+const measuring = Threads.Atomic{Bool}(false)
 
+function begin_measurement()
+    measuring[] = true
+    notify(measurement_started)
+end
+
+const FloatTypeAlias = Float64
 const TPB = 256
 const TPB_3D = (4, 8, 8)
-
 const K_E   = 8.987551786214e9    # https://en.wikipedia.org/wiki/Coulomb%27s_law
 const ALPHA = 1.6563e-4           # Thermal diffusivity of pure silver (99.9%) (m^2/s)
 const DT    = 0.0003              # Time step (s)
@@ -145,13 +150,15 @@ function julia_monte_carlo(args)
 
     local elapsed
     NVTX.@range "Julia-MC: Main Kernel" begin
+        begin_measurement()
         elapsed = CUDA.@elapsed begin
             @cuda threads=TPB blocks=cld(n, TPB) neutron!(params...)
         end
     end
 
+    measuring[] = false
     transmitted, reflected, absorbed, steps = Array(counts)
-    return (; transmitted, reflected, absorbed, steps, runtime_ms=1000 * elapsed)
+    return 1000 * elapsed, (; transmitted, reflected, absorbed, steps)
 end
 
 """
@@ -172,7 +179,7 @@ function julia_conjugate_gradient(args)
 
     # Laplacian representation with spacing h
     # -d^2u/dx^2 = -u[i-1] + 2u[i] - u[i+1], thus off-diagonals are -1 and diagonals are 2
-    local d_A, d_b, u, stats
+    local d_A, d_b, u, stats, elapsed
     NVTX.@range "Julia-CG: Value Init" begin
         h         = 1.0 / (args["N"] + 1)
         main_diag = fill(2.0, args["N"])
@@ -191,11 +198,15 @@ function julia_conjugate_gradient(args)
     end
     
     NVTX.@range "Julia-CG: Warm-Up Kernel" begin
-        _ = Krylov.cg(d_A, d_b; rtol=args["tol"], itmax=args["maxiter"])
+        CUDA.@sync Krylov.cg(d_A, d_b; rtol=args["tol"], itmax=args["maxiter"])
     end
 
     NVTX.@range "Julia-CG: Main Kernel" begin
-        u, stats = Krylov.cg(d_A, d_b; rtol=args["tol"], itmax=args["maxiter"])
+        begin_measurement()
+        elapsed = CUDA.@elapsed begin
+            u, stats = Krylov.cg(d_A, d_b; rtol=args["tol"], itmax=args["maxiter"])
+        end
+        measuring[] = false
     end
 
     stats.solved || error("CG did not converge: $(stats.status)")
@@ -203,7 +214,7 @@ function julia_conjugate_gradient(args)
     isfinite(residual) && residual <= args["tol"] ||
         error("CG relative residual $residual exceeds tolerance $(args["tol"])")
 
-    return sum(u)
+    return 1000 * elapsed, sum(u)
 end
 
 """
@@ -276,7 +287,7 @@ function julia_dcs(args)
     n, particles = args["grid-size"], args["particle-count"]
     total = Base.Checked.checked_mul(Base.Checked.checked_mul(n, n), n)
 
-    local U, d_atoms
+    local U, d_atoms, elapsed
     NVTX.@range "Julia-DCS: Value Init" begin
         U = CuArray{FloatTypeAlias}(undef, total)
         d_atoms = CuArray{FloatTypeAlias}(undef, particles, 4)
@@ -288,11 +299,12 @@ function julia_dcs(args)
     end
 
     NVTX.@range "Julia-DCS: Main Kernel" begin
+        begin_measurement()
         elapsed = CUDA.@elapsed kernel!(d_atoms, U, n)
-        @printf("Runtime: %.3f ms\n", 1000 * elapsed)
+        measuring[] = false
     end
 
-    return sum(U)
+    return 1000 * elapsed, sum(U)
 end
 
 """
@@ -309,7 +321,7 @@ function julia_spectral(args)
     n = args["grid-size"]
     @printf("\nGrid size:    [%d, %d, %d]\n\n", n, n, n)
 
-    local u0, C, u_final, forward, inverse, coeff, modes
+    local u0, C, u_final, forward, inverse, coeff, modes, elapsed
     NVTX.@range "Julia-Spectral: Value Init" begin
         u0, dx, num_steps = init_heat_equation(args; stability=false)
         coeff = 2.0 * ALPHA * DT * num_steps / (dx*dx)
@@ -333,11 +345,12 @@ function julia_spectral(args)
         CUDA.@sync solve!()
     end
     NVTX.@range "Julia-Spectral: Main Kernel" begin
+        begin_measurement()
         elapsed = CUDA.@elapsed solve!()
-        @printf("Runtime: %.3f ms\n", 1000 * elapsed)
+        measuring[] = false
     end
 
-    return sum(u_final)
+    return 1000 * elapsed, sum(u_final)
 end
 
 """
@@ -382,7 +395,7 @@ function julia_spmv(args)
     end
     
     
-    local u0, num_steps, M, d_M, u
+    local u0, num_steps, M, d_M, u, elapsed
     NVTX.@range "Julia-SpMV: Value Init" begin
         n = args["grid-size"]
         7 * Int128(n)^3 - 6 * Int128(n)^2 < typemax(Int32) ||
@@ -407,13 +420,14 @@ function julia_spmv(args)
     end
 
     NVTX.@range "Julia-SpMV: Main Kernel" begin
+        begin_measurement()
         elapsed = CUDA.@elapsed begin
             u = kernel(u0, d_M, num_steps)
         end
-        @printf("Runtime: %.3f ms\n", 1000 * elapsed)
+        measuring[] = false
     end
 
-    return sum(u)
+    return 1000 * elapsed, sum(u)
 end
 
 """
@@ -458,7 +472,7 @@ function julia_stencil(args)
     end
 
 
-    local u, u_step, N, blocks, coeff, num_steps
+    local u, u_step, N, blocks, coeff, num_steps, elapsed
     NVTX.@range "Julia-Stencil: Value Init" begin
         u, dx, num_steps = init_heat_equation(args)
         N = args["grid-size"]
@@ -472,16 +486,17 @@ function julia_stencil(args)
     end
 
     NVTX.@range "Julia-Stencil: Main Kernel" begin
+        begin_measurement()
         elapsed = CUDA.@elapsed begin
             for _ in 1:num_steps
                 @cuda threads=TPB_3D blocks=blocks stencil_kernel!(u, u_step, N, coeff)
                 u, u_step = u_step, u
             end
         end
-        @printf("Runtime: %.3f ms\n", 1000 * elapsed)
+        measuring[] = false
     end
     
-    return sum(u)
+    return 1000 * elapsed, sum(u)
 end
 
 

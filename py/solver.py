@@ -61,9 +61,9 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     for flag, value, low, high in (
         ("--seed", args.seed, 0, 2**64 - 1),
-        ("--particle-count", args.particle_count, 1, 2**32 - 1),
         ("--N", args.N, 1, 2**31 - 1),
         ("--maxiter", args.maxiter, 1, 2**32 - 1),
+        ("--particle-count", args.particle_count, 1, 2**32 - 1),
     ):
         if not low <= value <= high:
             parser.error(f"{flag} must be between {low} and {high}")
@@ -75,12 +75,58 @@ def parse_args(argv=None):
 
     if not 0 <= args.p_scatter <= 1:
         parser.error("--p-scatter must be between 0 and 1")
-    if args.grid_size is not None and args.grid_size > 2**32 - 1:
-        parser.error("--grid-size must be at most 4294967295")
     if args.workload in ("dcs", "stencil", "spmv", "spectral") and (args.grid_size is None or args.grid_size < 2):
         parser.error("--grid-size must be at least 2")
+    if args.grid_size is not None and args.grid_size > 2**32 - 1:
+        parser.error("--grid-size must be at most 4,294,967,295")
         
     return args
+
+def framework_implementation(args):
+    if args.framework == "cupy":
+        from cupy_methods import (
+            cupy_monte_carlo, cupy_conjugate_gradient, cupy_dcs,
+            cupy_spectral, cupy_spmv, cupy_stencil
+        )
+        workload_map = {
+            "mc"        : cupy_monte_carlo,
+            "cg"        : cupy_conjugate_gradient,
+            "dcs"       : cupy_dcs,
+            "spectral"  : cupy_spectral,
+            "spmv"      : cupy_spmv,
+            "stencil"   : cupy_stencil,
+        }
+    else:
+        from numba_methods import (
+            numba_monte_carlo, numba_conjugate_gradient, numba_dcs,
+            numba_spectral, numba_spmv, numba_stencil
+        )
+        workload_map = {
+            "mc"        : numba_monte_carlo,
+            "cg"        : numba_conjugate_gradient,
+            "dcs"       : numba_dcs,
+            "spectral"  : numba_spectral,
+            "spmv"      : numba_spmv,
+            "stencil"   : numba_stencil,
+        }
+    return workload_map[args.workload]
+
+def workload(queue, args, kernel_start_event):
+    try:
+        implementation = framework_implementation(args)
+        runtime, result = implementation(args, kernel_start_event)
+        queue.put({
+            "type": "workload",
+            "runtime_ms": runtime,
+            "particle_count": args.particle_count,
+            "result": result
+        })
+    except Exception as e:
+        queue.put({
+            "type": "error",
+            "message": f"An error occurred: {e}"
+        })
+        raise
 
 def monitor(queue, stop_event, ready_event, kernel_start_event):
     try:
@@ -95,60 +141,9 @@ def monitor(queue, stop_event, ready_event, kernel_start_event):
         queue.put({"type": "error", "message": str(exc)})
         raise
 
-def framework_implementation(args):
-    if args.framework == "cupy":
-        from cupy_methods import (
-            cupy_monte_carlo, cupy_conjugate_gradient, cupy_dcs,
-            cupy_spectral, cupy_spmv, cupy_stencil
-        )
-
-        workload_map = {
-            "mc"        : cupy_monte_carlo,
-            "cg"        : cupy_conjugate_gradient,
-            "dcs"       : cupy_dcs,
-            "spectral"  : cupy_spectral,
-            "spmv"      : cupy_spmv,
-            "stencil"   : cupy_stencil,
-        }
-    else:
-        from numba_methods import (
-            numba_monte_carlo, numba_conjugate_gradient, numba_dcs,
-            numba_spectral, numba_spmv, numba_stencil
-        )
-
-        workload_map = {
-            "mc"        : numba_monte_carlo,
-            "cg"        : numba_conjugate_gradient,
-            "dcs"       : numba_dcs,
-            "spectral"  : numba_spectral,
-            "spmv"      : numba_spmv,
-            "stencil"   : numba_stencil,
-        }
-
-    return workload_map[args.workload]
-
-def workload(queue, args, kernel_start_event):
-    try:
-        implementation = framework_implementation(args)
-        runtime, result = implementation(args, kernel_start_event)
-
-        queue.put({
-            "type": "workload",
-            "runtime_ms": runtime,
-            "particle_count": args.particle_count,
-            "result": result
-        })
-    except Exception as e:
-        queue.put({
-            "type": "error",
-            "message": f"An error occurred: {e}"
-        })
-        raise
-
 def _monitor_gpu(pynvml, queue, stop_event, ready_event, kernel_start_event):
     from cupy.cuda import runtime
     handle = pynvml.nvmlDeviceGetHandleByPciBusId(runtime.deviceGetPCIBusId(0))
-
     queue.put({
         "type"    : "gpu_stats",
         "name"    : pynvml.nvmlDeviceGetName(handle),
@@ -168,24 +163,28 @@ def _monitor_gpu(pynvml, queue, stop_event, ready_event, kernel_start_event):
     # Wait for kernel to start, then start monitoring
     while not kernel_start_event.is_set():
         if stop_event.is_set():
+            queue.put({"type": "gpu_summary", "num_samples": 0})
             return
 
-        kernel_start_event.wait(timeout=0.1)
+        kernel_start_event.wait(timeout=MONITOR_INTERVAL)
 
     # Gather information
     try:
         while not stop_event.is_set():
-            if not kernel_start_event.is_set():
-                stop_event.wait(0.1)
-                continue
+            if not kernel_start_event.is_set(): # If benchmark is finished
+                stop_event.wait()
+                break
+
             util     = pynvml.nvmlDeviceGetUtilizationRates(handle)
             mem      = pynvml.nvmlDeviceGetMemoryInfo(handle)
             power_mw = pynvml.nvmlDeviceGetPowerUsage(handle)
 
+            # Do not save sample if benchmark is finished
+            if not kernel_start_event.is_set(): continue
+
             gpu_samples.append(util.gpu)
             mem_util_samples.append(util.memory)
             power_samples.append(power_mw / 1000)
-            
             queue.put({
                 "type"       : "gpu",
                 "gpu"        : util.gpu,
@@ -195,7 +194,9 @@ def _monitor_gpu(pynvml, queue, stop_event, ready_event, kernel_start_event):
 
             time.sleep(MONITOR_INTERVAL)
     finally:
-        if gpu_samples:
+        if not gpu_samples:
+            queue.put({"type": "gpu_summary", "num_samples": 0})
+        else:
             queue.put({
                 "type"          : "gpu_summary",
                 "gpu_max"       : max(gpu_samples),
@@ -214,8 +215,7 @@ def _print_gpu(message):
 
     mem_used_gb = mem_used / (1024 ** 3)
     mem_total_gb = mem_total / (1024 ** 3)
-    mem_percent = mem_used / mem_total * 100
-
+    mem_percent = mem_used/mem_total * 100
     print(
         f"\rGPU: {gpu:3.1f}% | "
         f"VRAM: {mem_used_gb:.2f}/{mem_total_gb:.2f} GB "
@@ -225,6 +225,9 @@ def _print_gpu(message):
     )
 
 def _print_summary(message):
+    logging.info("GPU Summary (%d samples)", message["num_samples"])
+    if not message["num_samples"]: return
+
     logging.info("")
     logging.info(f"Max GPU Utilization     :    {message['gpu_max']:>3.2f}%")
     logging.info(f"Avg GPU Utilization     :    {message['gpu_avg']:>3.2f}%")
@@ -232,18 +235,18 @@ def _print_summary(message):
     logging.info(f"Avg Memory Utilization  :    {message['mem_util_avg']:>3.2f}%")
     logging.info(f"Max Power               :    {message['power_max']:>3.2f} W")
     logging.info(f"Avg Power               :    {message['power_avg']:>3.2f} W")
-    logging.info(f"Number of Samples       :    {message['num_samples']}")
 
 def _print_workload(message):
     print("\r" + " " * 100 + "\r", end="")
     logging.info("")
-    logging.info("GPU Summary:")
+
     runtime = message["runtime_ms"]
     if not math.isfinite(runtime) or runtime < 0:
         raise ValueError("Invalid GPU runtime")
     logging.info("  * Runtime: %.17g ms", runtime)
+
     result = message["result"]
-    if isinstance(result, tuple):
+    if isinstance(result, tuple): # Monte Carlo
         transmitted, reflected, absorbed, steps = result
         n = message["particle_count"]
         if transmitted + reflected + absorbed != n or steps < n:
@@ -257,9 +260,7 @@ def _print_workload(message):
     logging.info("")
 
 def cleanup_process(process):
-    if process.pid is None:
-        return
-
+    if process.pid is None: return
     process.join(timeout=2)
     if process.is_alive():
         process.terminate()
@@ -300,6 +301,8 @@ if __name__ == "__main__":
     logging.info(f"Framework       : {FRAMEWORKS[args.framework]}")
     logging.info(f"Workload        : {NUM_METHOD[args.workload]}\n")
 
+    logging.info("Parameters: %s", vars(args))
+
     queue = mp.Queue()
     stop_event = mp.Event()
     ready_event = mp.Event()
@@ -309,7 +312,6 @@ if __name__ == "__main__":
     workload_process = mp.Process(target=workload, args=(queue, args, kernel_start_event))
 
     try:
-        # Begin monitoring
         monitor_process.start()
         deadline = time.monotonic() + 30
         while not ready_event.wait(timeout=0.1):
@@ -317,19 +319,15 @@ if __name__ == "__main__":
                 sys.exit("GPU monitor failed to initialize")
 
         workload_process.start()
-        logging.info(f"Exec Arguments  : {sys.argv}")
         logging.info(f"Workload PID    : {workload_process.pid}")
 
-        # Workload execution
-        received = False
+        received_workload = False
         while workload_process.is_alive():
             if not monitor_process.is_alive():
                 sys.exit("GPU monitor exited during execution")
-
             if receive_message(queue) == "workload":
-                received = True
+                received_workload = True
 
-        # Stop monitoring
         stop_event.set()
         deadline = time.monotonic() + 30
         while True:
@@ -340,7 +338,7 @@ if __name__ == "__main__":
             # Fetch last message
             msg_type = receive_message(queue)
             if msg_type == "workload":
-                received = True
+                received_workload = True
             if msg_type is None and not monitor_alive:
                 break
 
@@ -348,9 +346,8 @@ if __name__ == "__main__":
             sys.exit("Workload execution failed")
         if monitor_process.exitcode:
             sys.exit("GPU monitoring failed")
-        if not received:
+        if not received_workload:
             sys.exit("No workload result received")
-
     finally:
         stop_event.set()
         cleanup_process(workload_process)
