@@ -53,12 +53,14 @@ def parse_args(argv=None):
     parser.add_argument("--grid-size", type=int, help="Points per axis for DCS or heat.")
     parser.add_argument("--t-final", type=float, default=2.0, help="Heat simulation duration in minutes.")
 
-    parser.add_argument("--particle-count", type=int, default=5_000, help="Number of particles for MC or DCS.")
+    parser.add_argument("--particle-count", type=int, help="Particles (MC 16,777,216; DCS 16,384).")
     parser.add_argument("--domain", type=float, default=1.0, help="MC domain.")
     parser.add_argument("--sigma-t", type=float, default=1.0, help="MC total cross section.")
     parser.add_argument("--p-scatter", type=float, default=0.8, help="MC scattering probability.")
 
     args = parser.parse_args(argv)
+    if args.particle_count is None:
+        args.particle_count = 2**24 if args.workload == "mc" else 2**14
     for flag, value, low, high in (
         ("--seed", args.seed, 0, 2**64 - 1),
         ("--N", args.N, 1, 2**31 - 1),

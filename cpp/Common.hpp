@@ -25,7 +25,7 @@ struct ParsedArgs {
     uint32_t grid_size = 0;             // heat equation
     double t_final     = 2.0;           // heat equation
 
-    uint32_t particle_count = 5'000;    // dcs + monte carlo
+    uint32_t particle_count = 0;        // dcs and monte carlo (workload-specific)
     double domain           = 1.0;      // monte carlo
     double sigma_t          = 1.0;      // monte carlo
     double p_scatter        = 0.8;      // monte carlo

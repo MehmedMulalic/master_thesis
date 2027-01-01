@@ -77,14 +77,16 @@ ParsedArgs parse_args(int argc, char** argv) {
         ->check(CLI::PositiveNumber);
     parser.add_option("--t-final", args.t_final, "Heat simulation duration in minutes.")->capture_default_str();
 
-    parser.add_option("--particle-count", args.particle_count, "Number of particles for MC or DCS.")
-        ->check(CLI::PositiveNumber)->capture_default_str();
+    parser.add_option("--particle-count", args.particle_count, "Particles (MC 16,777,216; DCS 16,384).")
+        ->check(CLI::PositiveNumber);
     parser.add_option("--domain", args.domain, "MC slab width.")->capture_default_str();
     parser.add_option("--sigma-t", args.sigma_t, "MC total cross section.")->capture_default_str();
     parser.add_option("--p-scatter", args.p_scatter, "MC scattering probability.")->capture_default_str();
 
     try {
         parser.parse(argc, argv);
+        if (!args.particle_count)
+            args.particle_count = args.workload == "mc" ? (1 << 24) : (1 << 14);
         for (const auto& [flag, value] : {
             std::pair{"--tol", args.tol}, std::pair{"--t-final", args.t_final},
             std::pair{"--domain", args.domain}, std::pair{"--sigma-t", args.sigma_t}

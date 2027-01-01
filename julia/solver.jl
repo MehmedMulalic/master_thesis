@@ -69,9 +69,8 @@ function parse_args(argv=ARGS)
 
         "--particle-count"
             arg_type = Int
-            default = 5000
             range_tester = x -> 1 <= x <= typemax(UInt32)
-            help = "Particles for MC or DCS."
+            help = "Particles (MC 16,777,216; DCS 16,384)."
         "--domain"
             arg_type = Float64
             default = 1.0
@@ -91,6 +90,9 @@ function parse_args(argv=ARGS)
 
     args = ArgParse.parse_args(argv, s)
     workload = args["workload"]
+    if isnothing(args["particle-count"])
+        args["particle-count"] = workload == "mc" ? 2^24 : 2^14
+    end
     if workload in ("dcs", "stencil", "spmv", "spectral") && something(args["grid-size"], 0) < 2
         println(stderr, "--grid-size must be at least 2")
         exit(2)
