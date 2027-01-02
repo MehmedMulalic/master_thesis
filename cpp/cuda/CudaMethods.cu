@@ -25,6 +25,66 @@
 #include <climits>
 #include <utility>
 
+namespace {
+class CudaTimer {
+    struct Event {
+        cudaEvent_t handle = nullptr;
+
+        Event(const Event&) = delete;
+        Event& operator=(const Event&) = delete;
+        Event() { CHECK_CUDA(cudaEventCreate(&handle)); }
+        ~Event() noexcept {
+            const auto status = cudaEventDestroy(handle);
+            if (status != cudaSuccess)
+                fprintf(stderr, "cudaEventDestroy failed: %s\n", cudaGetErrorString(status));
+        }
+    };
+
+    Event start_, end_;
+    bool active_ = false;
+
+    void finish_range() {
+        nvtxRangePop();
+        active_ = false;
+        end_measurement();
+    }
+
+public:
+    explicit CudaTimer(const char* name) {
+        begin_measurement();
+        nvtxRangePushA(name);
+        active_ = true;
+        try {
+            CHECK_CUDA(cudaEventRecord(start_.handle));
+        } catch (...) {
+            finish_range();
+            throw;
+        }
+    }
+
+    double stop() {
+        if (!active_) throw std::logic_error("CUDA timer already stopped");
+
+        CHECK_CUDA(cudaEventRecord(end_.handle));
+        CHECK_CUDA(cudaEventSynchronize(end_.handle));
+        finish_range();
+
+        float elapsed_ms;
+        CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start_.handle, end_.handle));
+        return elapsed_ms;
+    }
+
+    ~CudaTimer() noexcept {
+        if (!active_) return;
+        try {
+            finish_range();
+        } catch (...) {
+            fprintf(stderr, "Failed to stop GPU monitoring during CUDA timer cleanup\n");
+        }
+    }
+};
+} // namespace
+
 // Performs sum reduction on the device and copies the result to the host.
 double get_sum(double *d_in, int n) {
     double *d_out;
@@ -156,34 +216,27 @@ MethodResult cuda_monte_carlo(const ParsedArgs &args) {
         const int blocks = GET_BLOCKS(args.particle_count);
         unsigned long long host[4], *counts;
         CHECK_CUDA(cudaMalloc(&counts, sizeof(host)));
-
-        cudaEvent_t start, end;
-        CHECK_CUDA(cudaEventCreate(&start));
-        CHECK_CUDA(cudaEventCreate(&end));
     nvtxRangePop();
 
-    for (int run = 0; run < 2; ++run) {
-        CHECK_CUDA(cudaMemset(counts, 0, sizeof(host)));
-        nvtxRangePushA(run ? "CUDA-MC: Main Kernel" : "CUDA-MC: Warm-Up Kernel");
-            if (run) {
-                begin_measurement();
-                CHECK_CUDA(cudaEventRecord(start));
-            }
-            neutron_kernel<<<blocks, TPB>>>(counts, args.particle_count, args.domain,
-                                            args.p_scatter, args.sigma_t, args.seed);
-            CHECK_CUDA_KERNEL();
-            CHECK_CUDA(cudaEventRecord(end));
-            CHECK_CUDA(cudaEventSynchronize(end));
-        nvtxRangePop();
-    }
-    end_measurement();
+    auto simulate = [&]() {
+        neutron_kernel<<<blocks, TPB>>>(counts, args.particle_count, args.domain,
+                                        args.p_scatter, args.sigma_t, args.seed);
+        CHECK_CUDA_KERNEL();
+    };
 
-    float elapsed_ms;
-    CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start, end));
+    CHECK_CUDA(cudaMemset(counts, 0, sizeof(host)));
+    nvtxRangePushA("CUDA-MC: Warm-Up Kernel");
+        simulate();
+        CHECK_CUDA(cudaStreamSynchronize());
+    nvtxRangePop();
+
+    CHECK_CUDA(cudaMemset(counts, 0, sizeof(host)));
+    CudaTimer timer("CUDA-MC: Main Kernel");
+    simulate();
+    const double elapsed_ms = timer.stop();
+
     CHECK_CUDA(cudaMemcpy(host, counts, sizeof(host), cudaMemcpyDeviceToHost));
 
-    CHECK_CUDA(cudaEventDestroy(start));
-    CHECK_CUDA(cudaEventDestroy(end));
     CHECK_CUDA(cudaFree(counts));
     return {elapsed_ms, SlabResult{host[0], host[1], host[2], host[3]}};
 }
@@ -197,7 +250,7 @@ MethodResult cuda_conjugate_gradient(const ParsedArgs &args) {
 
     nvtxRangePushA("CUDA-CG: Main Kernel");
     nvtxRangePop();
-    return 0;
+    throw std::logic_error("CUDA conjugate gradient is not implemented");
 }
 
 MethodResult cuda_dcs(const ParsedArgs &args) {
@@ -221,26 +274,13 @@ MethodResult cuda_dcs(const ParsedArgs &args) {
         CHECK_CUDA(cudaDeviceSynchronize());
     nvtxRangePop();
 
-    cudaEvent_t start, end;
-    CHECK_CUDA(cudaEventCreate(&start));
-    CHECK_CUDA(cudaEventCreate(&end));
+    CudaTimer timer("CUDA-DCS: Main Kernel");
+    dcs_kernel<<<result_blocks, TPB>>>(d_atoms, d_results, args.particle_count, args.grid_size);
+    CHECK_CUDA_KERNEL();
+    const double elapsed_ms = timer.stop();
 
-    nvtxRangePushA("CUDA-DCS: Main Kernel");
-        begin_measurement();
-        CHECK_CUDA(cudaEventRecord(start));
-        dcs_kernel<<<result_blocks, TPB>>>(d_atoms, d_results, args.particle_count, args.grid_size);
-        CHECK_CUDA_KERNEL();
-        CHECK_CUDA(cudaEventRecord(end));
-        CHECK_CUDA(cudaEventSynchronize(end));
-        end_measurement();
-    nvtxRangePop();
-
-    float elapsed_ms;
-    CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start, end));
     double result = get_sum(d_results, result_size);
     
-    CHECK_CUDA(cudaEventDestroy(start));
-    CHECK_CUDA(cudaEventDestroy(end));
     CHECK_CUDA(cudaFree(d_atoms));
     CHECK_CUDA(cudaFree(d_results));
 
@@ -293,24 +333,12 @@ MethodResult cuda_spectral(const ParsedArgs &args) {
         CHECK_CUDA(cudaDeviceSynchronize());
     nvtxRangePop();
 
-    cudaEvent_t start, end;
-    CHECK_CUDA(cudaEventCreate(&start));
-    CHECK_CUDA(cudaEventCreate(&end));
-    nvtxRangePushA("CUDA-Spectral: Main Kernel");
-        begin_measurement();
-        CHECK_CUDA(cudaEventRecord(start));
-        solve();
-        CHECK_CUDA(cudaEventRecord(end));
-        CHECK_CUDA(cudaEventSynchronize(end));
-        end_measurement();
-    nvtxRangePop();
+    CudaTimer timer("CUDA-Spectral: Main Kernel");
+    solve();
+    const double elapsed_ms = timer.stop();
 
-    float elapsed_ms;
-    CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start, end));
     double result = get_sum(d_C, elementCount);
 
-    CHECK_CUDA(cudaEventDestroy(start));
-    CHECK_CUDA(cudaEventDestroy(end));
     CHECK_CUFFT(cufftDestroy(planR2C));
     CHECK_CUFFT(cufftDestroy(planC2R));
     CHECK_CUDA(cudaFree(params.d_u0));
@@ -408,35 +436,22 @@ MethodResult cuda_spmv(const ParsedArgs &args) {
         CHECK_CUDA(cudaDeviceSynchronize());
     nvtxRangePop();
 
-    cudaEvent_t start, end;
-    CHECK_CUDA(cudaEventCreate(&start));
-    CHECK_CUDA(cudaEventCreate(&end));
-    nvtxRangePushA("CUDA-SpMV: Main Kernel");
-        begin_measurement();
-        CHECK_CUDA(cudaEventRecord(start));
-        for (int i = 0; i < params.num_steps; ++i) {
-            CHECK_CUSPARSE(cusparseSpMV(
-                handle, CUSPARSE_OPERATION_NON_TRANSPOSE,
-                &alpha, matM, vecX, &beta, vecY, CUDA_R_64F,
-                CUSPARSE_SPMV_ALG_DEFAULT, dBuffer
-            ));
+    CudaTimer timer("CUDA-SpMV: Main Kernel");
+    for (int i = 0; i < params.num_steps; ++i) {
+        CHECK_CUSPARSE(cusparseSpMV(
+            handle, CUSPARSE_OPERATION_NON_TRANSPOSE,
+            &alpha, matM, vecX, &beta, vecY, CUDA_R_64F,
+            CUSPARSE_SPMV_ALG_DEFAULT, dBuffer
+        ));
 
-            // Each descriptor stays bound to its original allocation.
-            std::swap(vecX, vecY);
-            std::swap(d_inX, d_outY);
-        }
-        CHECK_CUDA(cudaEventRecord(end));
-        CHECK_CUDA(cudaEventSynchronize(end));
-        end_measurement();
-    nvtxRangePop();
+        // Each descriptor stays bound to its original allocation.
+        std::swap(vecX, vecY);
+        std::swap(d_inX, d_outY);
+    }
+    const double elapsed_ms = timer.stop();
 
-    float elapsed_ms;
-    CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start, end));
-    
     double result = get_sum(d_inX, N);
     
-    CHECK_CUDA(cudaEventDestroy(start));
-    CHECK_CUDA(cudaEventDestroy(end));
     CHECK_CUSPARSE(cusparseDestroySpMat(matM));
     CHECK_CUSPARSE(cusparseDestroyDnVec(vecX));
     CHECK_CUSPARSE(cusparseDestroyDnVec(vecY));
@@ -481,30 +496,17 @@ MethodResult cuda_stencil(const ParsedArgs &args) {
         CHECK_CUDA(cudaDeviceSynchronize());
     nvtxRangePop();
 
-    cudaEvent_t start, end;
-    CHECK_CUDA(cudaEventCreate(&start));
-    CHECK_CUDA(cudaEventCreate(&end));
+    CudaTimer timer("CUDA-Stencil: Main Kernel");
+    for (int step = 0; step < params.num_steps; ++step) {
+        stencil_kernel<<<blocks, TPB_3D>>>(params.d_u0, dU_step, args.grid_size, coeff);
+        CHECK_CUDA_KERNEL();
 
-    nvtxRangePushA("CUDA-Stencil: Main Kernel");
-        begin_measurement();
-        CHECK_CUDA(cudaEventRecord(start));
-        for (int step = 0; step < params.num_steps; ++step) {
-            stencil_kernel<<<blocks, TPB_3D>>>(params.d_u0, dU_step, args.grid_size, coeff);
-            CHECK_CUDA_KERNEL();
+        std::swap(params.d_u0, dU_step);
+    }
+    const double elapsed_ms = timer.stop();
 
-            std::swap(params.d_u0, dU_step);
-        }
-        CHECK_CUDA(cudaEventRecord(end));
-        CHECK_CUDA(cudaEventSynchronize(end));
-        end_measurement();
-    nvtxRangePop();
-
-    float elapsed_ms;
-    CHECK_CUDA(cudaEventElapsedTime(&elapsed_ms, start, end));
     double result = get_sum(params.d_u0, elementCount);
     
-    CHECK_CUDA(cudaEventDestroy(start));
-    CHECK_CUDA(cudaEventDestroy(end));
     CHECK_CUDA(cudaFree(params.d_u0));
     CHECK_CUDA(cudaFree(dU_step));
 
