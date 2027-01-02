@@ -108,14 +108,17 @@ def summarize(measurements):
 def main(argv):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--session", default=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ"))
+    parser.add_argument("--framework", choices=("julia",)) # Julia has no framework argument
     parser.add_argument("command", nargs=argparse.REMAINDER)
+
     args = parser.parse_args(argv)
     command = args.command
     if not command or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", args.session):
         parser.error("Expected a session name and solver command")
 
     options = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    options.add_argument("--framework", choices=("cuda", "sycl", "cupy", "numba", "julia"), required=True)
+    options.add_argument("--framework", choices=("cuda", "sycl", "cupy", "numba"),
+                         default=args.framework, required=args.framework is None) # Required if not Julia
     options.add_argument("--workload", choices=("mc", "dcs", "stencil", "spmv", "spectral", "cg"), required=True)
     options.add_argument("--grid-size", type=int)
     options.add_argument("--particle-count", type=int)
