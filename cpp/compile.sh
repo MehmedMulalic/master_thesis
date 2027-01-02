@@ -1,17 +1,18 @@
 #!/bin/bash
 set -Eeuo pipefail
-trap 'echo "ERROR: Command failed on line $LINENO: $BASH_COMMAND" >&2' ERR
+trap 'echo "Build failed on line $LINENO: $BASH_COMMAND" >&2' ERR
 
-ROOT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT_PATH"
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source ./environment.sh
+activate_toolchain
 
-spack env activate thesis-sycl
+acpp=$(spack location -i adaptivecpp 2>/dev/null || spack location -i hipsycl)
+cmake -S . -B cpp/build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_CUDA_ARCHITECTURES=80 \
+    -DCMAKE_CUDA_COMPILER="$CUDA_HOME/bin/nvcc" \
+    -DCUDAToolkit_ROOT="$CUDA_HOME" \
+    -DACPP_TARGETS="cuda:sm_80" \
+    -DAdaptiveCpp_DIR="$acpp/lib/cmake/AdaptiveCpp"
 
-cmake -S . -B cpp/build                 \
-  -DCMAKE_BUILD_TYPE=Release            \
-  -DCMAKE_CUDA_ARCHITECTURES=80         \
-  -DCUDAToolkit_ROOT="$HOME/cuda-12.8"  \
-  -DACPP_TARGETS="cuda:sm_80"           \
-  -DAdaptiveCpp_DIR="$(spack location -i hipsycl)/lib/cmake/AdaptiveCpp"
-
-cmake --build cpp/build -j 8
+cmake --build cpp/build --parallel "${JOBS:-8}"

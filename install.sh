@@ -1,42 +1,52 @@
 #!/bin/bash
+set -Eeuo pipefail
+trap 'echo "Installation failed on line $LINENO: $BASH_COMMAND" >&2' ERR
 
-for cmd in git python3 pip; do
-    if ! command -v "$cmd" >/dev/null 2>&1; then
-        echo "Error: $cmd is not installed."
-        exit 1
-    fi
+cd "$(dirname "${BASH_SOURCE[0]}")"
+source ./environment.sh
+
+[[ $(uname -sm) == 'Linux x86_64' ]] || { echo "Expected Linux x86_64" >&2; exit 1; }
+for cmd in git python3 curl tar sha256sum cmake make c++; do
+    command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 1; }
 done
 
-# Install Python libraries
-pip install -r py/requirements.txt
+python3 -m venv py/venv
+python=py/venv/bin/python
+"$python" -c 'import sys; sys.exit(0 if (3, 10) <= sys.version_info[:2] <= (3, 13) else "Python 3.10-3.13 is requried")'
+"$python" -m pip install -r py/requirements.txt
+"$python" -m pip check
 
-# Install Spack 1.2
-cd ~/.local
-git clone --depth=2 --branch=releases/v1.2 https://github.com/spack/spack.git
-echo "source ~/spack/share/spack/setup-env.sh" >> ~/.bashrc
-
-spack env create sycl
-spack env activate sycl
-
-spack add gcc@11.4.0
-spack add gcc@12.3.0
-spack add llvm@18.1.8 +cuda targets=x86,nvptx,amdgpu ~lldb
-spack add cuda@12.8.0
-spack add hipsycl@24.10.0
-
+mkdir -p "$HOME/.local"
+if [[ ! -e "$SPACK_ROOT" ]]; then
+    git clone --depth 1 --branch releases/v1.2 https://github.com/spack/spack.git "$SPACK_ROOT"
+fi
+load_spack
+if ! spack location -e thesis-sycl >/dev/null 2>&1; then
+    spack env create thesis-sycl
+fi
+spack env activate thesis-sycl
+if ! grep -Eq 'hipsycl|adaptivecpp' "$SPACK_ENV/spack.yaml"; then
+    package=hipsycl
+    if spack info adaptivecpp >/dev/null 2>&1; then
+        package=adaptivecpp
+    fi
+    spack add cuda@12.8.0
+    spack add "$package@24.10.0 +cuda ^cuda@12.8.0 ^llvm@18.1.8 +clang targets=x86,nvptx ~lldb"
+fi
 spack concretize
-spack install -j$(nproc)
+spack install -j "${JOBS:-8}"
 
-spack compiler find $(spack location -i gcc@11.4.0)
-spack compiler find $(spack location -i gcc@12.3.0)
+if [[ ! -x "$JULIA_BIN" ]]; then
+    [[ "$JULIA_BIN" == "$HOME/.local/julia-1.12.7/bin/julia" ]] || { echo "Missing $JULIA_BIN" >&2; exit 1; }
+    archive=$(mktemp)
+    trap 'rm -f "$archive"' EXIT
+    curl -fL --retry 3 -o "$archive" https://julialang-s3.julialang.org/bin/linux/x64/1.12/julia-1.12.7-linux-x86_64.tar.gz
+    echo "4e7e9e776634d24835250de67cde39b0d4af15bc432eb20697e6be6c28ea69e8  $archive" | sha256sum -c -
+    tar -xzf "$archive" -C "$HOME/.local"
+fi
+env -u LD_LIBRARY_PATH "$JULIA_BIN" --project=julia -e '
+    using Pkg
+    Pkg.instantiate()
+'
 
-# Install Julia 1.12.7
-cd ~/.local
-wget https://julialang-s3.julialang.org/bin/linux/x64/1.12/julia-1.12.7-linux-x86_64.tar.gz
-tar xf julia-1.12.7-linux-x86_64.tar.gz
-rm julia-1.12.7-linux-x86_64.tar.gz
-echo 'export PATH="$HOME/.local/julia-1.12.7/bin:$PATH"' >> ~/.bashrc 
-
-cd ~
-source ~/.bashrc
-echo "Installation complete"
+echo "Installation complete. Run bash cpp/compile.sh next."

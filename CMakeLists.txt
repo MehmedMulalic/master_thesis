@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(thesis LANGUAGES CXX CUDA)
 
 set(CMAKE_CUDA_STANDARD 17)
+set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -18,6 +19,7 @@ FetchContent_Declare(spdlog
 FetchContent_MakeAvailable(CLI11 spdlog)
 
 find_package(CUDAToolkit REQUIRED)
+find_package(Threads REQUIRED)
 find_package(AdaptiveCpp REQUIRED)
 
 add_executable(thesis cpp/Solver.cpp cpp/sycl/SyclMethods.cpp cpp/cuda/CudaMethods.cu)
@@ -29,6 +31,6 @@ target_include_directories(thesis PRIVATE
 )
 
 target_link_libraries(thesis PRIVATE
-    CLI11::CLI11 spdlog::spdlog
+    CLI11::CLI11 spdlog::spdlog Threads::Threads
     CUDA::cudart CUDA::cufft CUDA::cusparse CUDA::nvml
 )

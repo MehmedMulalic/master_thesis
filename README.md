@@ -41,6 +41,12 @@ Solver entry point
 
 ## Build notes
 
-Make sure the Spack environment is activated before compiling by writing `spack env activate thesis-sycl`.
+On Linux x86_64 with Python 3.10–3.13, CMake 3.20+ and an NVIDIA A100, run
 
-Compile `Solver.cpp` with `compile.sh`.
+```bash
+bash install.sh
+bash cpp/compile.sh
+bash benchmark.sh
+```
+
+The scripts activate `thesis-sycl` automatically. Set `SPACK_ROOT` or `JULIA_BIN` to reuse custom installation paths.
